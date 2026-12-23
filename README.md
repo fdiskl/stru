@@ -2,4 +2,101 @@
 
 # stru
 
+A small language for playing music live, in the browser. Like [Strudel](https://strudel.cc), but the music isn't trapped inside strings.
+
+```
+tempo  = 122
+chords = [Am7 | Fmaj7 | C | G6]
+
+kick[x...x...x...x...]
+hat[..x...x...x...x.].vol(0.6)
+
+bass[1..1..1'.5,..1.7,..].duck(0.6)
+keys[x..x..x.....x...].lowpass(300~3k over 4)
+
+if bar % 4 == 3 {
+  snare[..........x.xxxX]
+}
+```
+
+## Run it
+
+```
+pnpm install
+pnpm dev      # opens on localhost
+pnpm build    # one self-contained file: dist/index.html
+pnpm test
+```
+
+## How the language works
+
+**The whole program runs again every bar.** Every sound it reaches gets played. There is nothing to schedule and no hidden state, so a drum fill is an `if` and a song is a few `scene`s.
+
+**In `[ ]`, one character is one step.** Everywhere else is ordinary code: calls, blocks, `fn`, `match`, `for`, closures. No semicolons, no types, no quotes.
+
+| Write | Hear |
+| --- | --- |
+| `x X o .` | hit, loud hit, ghost note, rest |
+| `1 3 5` | notes; 1 3 5 always belong to the current chord |
+| `1' 5,` `3b 4#` | octave up, octave down; flat, sharp |
+| `5___` | hold it |
+| `a \| b \| %` | next bar, and the same bar again |
+| `[13]` `<135>` `{135}` | squeeze in, take turns, pick one at random |
+| `x*3` `3of8` `x?20%` | faster, spread evenly, maybe |
+| `c4 eb3` `Am7` `@` | exact notes, chords, whatever chord is playing |
+
+**Settings are assignments:** `tempo = 122`, `key = A minor`, `chords = [Am | F]`, `swing = 0.2`, `kit = dust`.
+
+**Effects chain, and anything can move:** `300~3k over 4` is a wave that takes four bars, `0..1 over 8` is a ramp.
+
+**A chain on its own is a value,** and your own functions chain like built-in ones:
+
+```
+dub = echo(0.6).reverb(0.3)
+
+fn wobble(notes, speed) {
+  reese(notes).lowpass(140~1900 over speed).drive(0.5)
+}
+
+wobble([1..1..5.], 2).dub
+lead[5.3.1...].every(4, |x| x.reverse.up(12))
+```
+
+**Scenes** give a song its shape. Click a scene's name to launch it on the next bar.
+
+```
+song(intro, drop, drop)
+scene intro(8) { pad[x___].lowpass(300..3k over 8) }
+scene drop(16) { kick[x...x...x...x...] }
+```
+
+*Words* in the app lists every word, with an example for each.
+
+## The page
+
+- Steps are buttons, numbers drag, notes drag up and down, and `slider(v, lo, hi)` and `toggle(true)` draw real controls in the code. All of it edits the text, so undo always works.
+- The colour is the harmony: one hue per step round the circle of fifths. Notes come in from the right and land on the line that plays them.
+- `.scope`, `.spectrum` and `.notes` draw under a line.
+- **Jam** records what you play on the letter keys as steps.
+- Hold `1` to `8` (outside the text) for stutter, tape stop and other effects.
+- **Sounds** takes your own audio files or a microphone recording. **Share** gives a link with the song inside it, or a WAV.
+
+## Coming from Strudel
+
+Paste a program into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, cut-up samples, exact chord voicings) is listed, not silently dropped.
+
+| Strudel | stru |
+| --- | --- |
+| `$: s("bd*4, [~ cp]*2")` | `kick[x...x...x...x...]` and `clap[....x.......x...]` |
+| `note("<c2 eb2>*4").s("sawtooth")` | `saw[c2 eb2 c2 eb2]` |
+| `n("0 2 4").scale("A:minor")` | `key = A minor`, then `lead[1 3 5]` |
+| `.lpf(sine.range(200, 2000).slow(4))` | `.lowpass(200~2k over 4)` |
+| `.every(4, x => x.rev())` | `.every(4, reverse, 0)` |
+
+## In the code
+
+`src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio, all of it synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, and `src/hear.ts` is the part of it that knows what Strudel code plays.
+
+---
+
 Created in [T3 Code](https://t3.codes).

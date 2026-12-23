@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>stru</title>
+  <meta name="claude:search" content="stru is a small music language you play live in the browser. You write drums, basslines and chords as short lines of code, and it keeps playing while you edit. Steps in the code are buttons, numbers can be dragged, and notes scroll in from the right. A live coding environment similar to Strudel or TidalCycles.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%2317112b'/%3E%3Crect x='3' y='5' width='2.5' height='6' rx='1' fill='%23ffc56b'/%3E%3Crect x='6.7' y='3' width='2.5' height='10' rx='1' fill='%23fff'/%3E%3Crect x='10.4' y='6' width='2.5' height='4' rx='1' fill='%23ff9ec4'/%3E%3C/svg%3E">
+</head>
+<body>
+  <canvas id="stage" aria-hidden="true"></canvas>
+  <header>
+    <button id="play" aria-label="Play" title="Play or stop (Ctrl+Enter)"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="go" d="M7 4.5v15l12.5-7.5z"/><path class="halt" d="M6.5 5.5h11v13h-11z"/></svg></button>
+    <span class="name">stru</span>
+    <span id="where" aria-live="off"></span>
+    <nav>
+      <button data-panel="songs">Songs</button>
+      <button id="surprise" title="Write a new song">Surprise me</button>
+      <button data-panel="words">Words</button>
+      <button data-panel="sounds">Sounds</button>
+      <button data-panel="import">Import</button>
+      <button data-panel="save">Share</button>
+      <button id="lights" aria-pressed="false">Lights</button>
+    </nav>
+  </header>
+  <main id="editor"></main>
+  <footer>
+    <div id="tools"></div>
+    <div id="holds" role="group" aria-label="Hold while playing"></div>
+  </footer>
+  <button id="cue">Press play</button>
+  <aside id="panel" tabindex="-1" aria-label="Panel" hidden></aside>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="/src/ui/main.ts"></script>
+</body>
+</html>
