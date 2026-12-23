@@ -25,6 +25,8 @@ export class Parser {
   source: string
   pos = 0
   ids = 0
+  /** Dice in the steps are numbered apart, so writing something else does not roll them again. */
+  private rolls = 0
   /** Inside ( ), line breaks don't end anything. */
   private loose = 0
   private sounds: Record<string, Sound>
@@ -350,7 +352,7 @@ export class Parser {
 
   private steps(sound: string | null): Expr {
     const at = this.pos
-    const s = new Steps(this.text, at + 1, this.text.length, this.id)
+    const s = new Steps(this.text, at + 1, this.text.length, () => ++this.rolls)
     const node = s.sequence(']')
     if (this.text[s.pos] !== ']') throw new Oops('This “[” never gets its “]”.', [at, at + 1])
     this.pos = s.pos + 1

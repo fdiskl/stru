@@ -543,6 +543,7 @@ class Translator {
       case '_spectrum': case 'spectrum': case 'fscope': return ['.spectrum']
       case '_pianoroll': case 'pianoroll': case '_punchcard': case 'punchcard': return ['.notes']
       case 'arp': this.warn('the order in .arp(…) (goes up)'); return ['.arp(up, 8)']
+      case 'shuffle': case 'scramble': this.warn(`.${name}(…) (both versions roll their own dice)`); return ['.shuffle']
       case 'chop': { const n = this.num(a); return n && n >= 1 && n <= 128 ? [`.chop(${Math.round(n)})`] : null }
       case 'loopAt': if (this.fits.size) { const n = this.num(a); return n && n > 0 ? [`.slow(${this.show(n)})`] : null } if (this.num(a) !== 1) this.warn('.loopAt(…) (a break always fills one bar)'); return []
       case 'segment': case 'seg': this.warn(`.${name}(…)`); return []
@@ -835,7 +836,7 @@ class Translator {
 
   /** Does this code play what was heard? Dice are ignored, and chords only have to land at the right time. */
   private same(code: string, heard: Heard[], kind: SoundOf): boolean {
-    const p = new Program(code.replace(/\?(\d+%)?(?=[^[\]]*\])/g, '').replace(/\.chance\([^()]*\)/g, '').replace(/\.mute\b/g, ''), this.sounds)
+    const p = new Program(code.replace(/\?(\d+%)?(?=[^[\]]*\])/g, '').replace(/\.chance\([^()]*\)/g, '').replace(/\.(mute|shuffle)\b/g, ''), this.sounds)
     if (p.problems.length) return false
     // Effects the tidy version dropped, say because they came from all(…).
     const words = new Set(heard.flatMap(h => [...Object.keys(h.v.fx), ...((h.v.gain ?? 1) !== 1 ? ['vol'] : [])]))

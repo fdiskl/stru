@@ -452,6 +452,9 @@ export class Hearing {
         if (!this.h.loose(s) && !/break|amen/.test(s)) { this.h.warn(`.${name}(…) (cutting up samples)`); return p }
         return each(0, x => { const n = Math.min(128, Math.max(1, Math.round(x))); return name === 'chop' ? split(p, n, (v, i) => piece(v, i, n)) : fastcat(Array.from({ length: n }, (_, i) => p.map(v => piece(v, i, n)))) })
       }
+      case 'shuffle': case 'scramble':
+        this.h.warn(`.${name}(…) (both versions roll their own dice)`)
+        return p.map(v => ({ ...v, fx: { ...v.fx, shuffle: '.shuffle' } }))
       case 'arpWith': this.h.warn(`.${name}(…) (cutting up samples)`); return p
     }
     const own = this.h.vars.get(name)
@@ -605,7 +608,7 @@ function apart<T extends { ev: Ev }, K extends keyof T>(evs: T[], k: K, fit: (x:
   return [[show(+(evs.reduce((n, e) => n + fit(Number(e[k])), 0) / evs.length).toFixed(2)), evs]]
 }
 /** One setting for all these notes: a number, a list across the bar, or taking turns. null if nothing that simple fits. */
-function setting(all: { t: number; x: number }[]): string | null {
+export function setting(all: { t: number; x: number }[]): string | null {
   if (new Set(all.map(e => e.x)).size === 1) return show(all[0].x)
   // Fill in what each slot has to be. Slots nothing plays in don't matter.
   const fill = (n: number, slot: (t: number) => number) => {
@@ -833,7 +836,7 @@ function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: bo
   return best && { inside: best.inside, when, sections: sections(best.rows, best.k), tail: best.k > 1 ? `.slow(${best.k})` : '' }
 }
 /** % for the bar before, %5 for five more of it. */
-const again = (xs: string[]) => {
+export const again = (xs: string[]) => {
   const out: string[] = []
   for (let i = 0; i < xs.length;) {
     let n = 1

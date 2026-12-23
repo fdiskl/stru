@@ -197,3 +197,12 @@ test('turn … over shares the bars out, and %3 repeats a bar three more times',
   assert.deepEqual(at('sine[c3 | %3 | d3]', 6), [48, 48, 48, 48, 50, 48])
   assert.equal(new Program('sine[c3 | %99]').problems.length, 1)
 })
+test('shuffle swaps what is played and leaves the rhythm alone', () => {
+  const bars = (src: string) => Array.from({ length: 6 }, (_, b) => run(src).bar(b).notes.map(n => n.midi ?? +n.cut![0].toFixed(3)))
+  const free = bars('break[x].chop(8).shuffle'), fixed = bars('break[x].chop(8).shuffle(3)')
+  for (const b of [...free, ...fixed]) assert.deepEqual(b.toSorted((x, y) => x! - y!), [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875])
+  assert.ok(new Set(free.map(String)).size > 4)
+  assert.equal(new Set(fixed.map(String)).size, 1)
+  assert.notDeepEqual(fixed, bars('break[x].chop(8).shuffle(4)'))
+  assert.deepEqual(times('sine[c3 . d3 e3 . . f3 g3].shuffle'), [0, 4, 6, 12, 14])
+})

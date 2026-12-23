@@ -97,6 +97,7 @@ export const MODS: Record<string, Mod> = {
   every: { group: 'time', about: 'On every 4th bar (or any number), do something to it. A third number says which bar, from 0.', eg: '.every(4, reverse)', shapes: true },
   ratchet: { group: 'time', about: 'Split each hit into this many. (1, 1, 1, 3) splits only the last beat.', eg: '.ratchet(1, 1, 1, 3)', def: 2, range: [1, 16], shapes: true },
   chop: { group: 'time', about: 'Cut a recording into this many pieces, played in order. What comes after works on the pieces: .chop(8).reverse, .chop(16).chance(0.7)', eg: '.chop(8)', def: 8, range: [1, 128], shapes: true },
+  shuffle: { group: 'time', about: 'Swap the hits, notes or chopped pieces around: a new order every bar. With a number the order stays the same; try others until one grooves.', eg: '.chop(8).shuffle(3)', def: 0, range: [0, 999], shapes: true },
   human: { group: 'time', about: 'Loosen timing and loudness, 0 to 1.', eg: '.human(0.3)', def: 0.3, range: [0, 1] },
 
   oct: { group: 'pitch', about: 'Move by octaves.', eg: '.oct(-1)', def: 1, range: [-4, 4] },
@@ -167,7 +168,7 @@ export const KEYWORDS: Record<string, Word> = {
 /** What other music languages call things. */
 const ALIASES: Record<string, string> = {
   gain: 'vol', volume: 'vol', velocity: 'vol', lpf: 'lowpass', cutoff: 'lowpass', filter: 'lowpass', hpf: 'highpass', lpq: 'res', resonance: 'res', delay: 'echo', room: 'reverb', transpose: 'up', note: 'up', octave: 'oct',
-  rev: 'reverse', distort: 'drive', shape: 'drive', dist: 'drive', struct: 'rhythm', legato: 'length', clip: 'length', sustain: 'length', degradeBy: 'chance', degrade: 'chance', ply: 'ratchet', stutter: 'ratchet', late: 'shift', nudge: 'shift', sidechain: 'duck', bitcrush: 'crush', portamento: 'glide',
+  rev: 'reverse', scramble: 'shuffle', distort: 'drive', shape: 'drive', dist: 'drive', struct: 'rhythm', legato: 'length', clip: 'length', sustain: 'length', degradeBy: 'chance', degrade: 'chance', ply: 'ratchet', stutter: 'ratchet', late: 'shift', nudge: 'shift', sidechain: 'duck', bitcrush: 'crush', portamento: 'glide',
   bd: 'kick', sd: 'snare', hh: 'hat', oh: 'openhat', cp: 'clap', sawtooth: 'saw', triangle: 'sine', supersaw: 'saw', epiano: 'keys', rhodes: 'keys', violin: 'strings', bpm: 'tempo', cpm: 'tempo', cps: 'tempo', scale: 'key', chord: 'chords', drums: 'kit',
 }
 export function closest(word: string, options: Iterable<string>): string | null {

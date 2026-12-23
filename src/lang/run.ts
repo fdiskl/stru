@@ -651,6 +651,14 @@ function shape(name: string, p: Pat, arg: (t: number) => number, seed: number): 
       }
       return out
     })
+    case 'shuffle': return make(b => {
+      // The places stay put, and what is played in them moves. Chords move as one.
+      const slots: Ev[][] = [], n = Math.round(arg(b))
+      for (const e of q(b).sort((x, y) => x.t - y.t)) { const last = slots.at(-1); if (last && e.t - last[0].t < 1e-6) last.push(e); else slots.push([e]) }
+      const order = slots.map((_, i) => i).sort((x, y) => rand(seed, n || b, x, n ? 1 : 2) - rand(seed, n || b, y, n ? 1 : 2))
+      if (order.length > 2 && order.every((x, i) => x === i)) order.push(order.shift()!)
+      return slots.flatMap(([at], i) => slots[order[i]].map(e => ({ ...e, t: at.t, d: at.d })))
+    })
     case 'mutate': return make(b => q(b).flatMap((e, i) => {
       if (rand(seed, b, e.t, i) >= arg(b + e.t)) return [e]
       const r = rand(seed, b, e.t, i, 1)
@@ -837,10 +845,10 @@ export class Program {
       if (e.k === 'call') {
         if (e.f.k === 'name') {
           if (this.sounds[e.f.name]) this.sites.set(e.id, next(e.f.name))
-          else this.seeds.set(e.id, next('?') + 1)
+          else if (/^(pick|chance|rand|drift)$/.test(e.f.name)) this.seeds.set(e.id, next('?') + 1)
         }
         walk(e.f)
-      } else if (e.k === 'method') this.seeds.set(e.id, next('?') + 1)
+      } else if (e.k === 'method' && /^(sometimes|every)$/.test(e.name)) this.seeds.set(e.id, next('?') + 1)
       if ('node' in x) return
       for (const v of Object.values(x)) if (typeof v === 'object' && v !== (e.k === 'call' ? e.f : null)) walk(v)
     }

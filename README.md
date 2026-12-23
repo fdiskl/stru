@@ -75,6 +75,8 @@ scene drop(16) { kick[x...x...x...x...] }
 ## The page
 
 - Steps are buttons, numbers drag, notes drag up and down, and `slider(v, lo, hi)` and `toggle(true)` draw real controls in the code. All of it edits the text, so undo always works.
+- **Tidy up** says what your song repeats only once, with loops, named patterns, shared effects and functions. A change is kept only if the song still plays the same notes, and your comments stay.
+- `.shuffle` puts hits, notes or `.chop(8)` pieces in a new order every bar. `.shuffle(3)` picks one order and keeps it.
 - The colour is the harmony: one hue per step round the circle of fifths. Notes come in from the right and land on the line that plays them.
 - `.scope`, `.spectrum` and `.notes` draw under a line.
 - **Jam** records what you play on the letter keys as steps.

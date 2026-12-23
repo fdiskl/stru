@@ -12,6 +12,7 @@ import { SONGS } from '../songs.ts'
 import { openPacks, pack, unpack, type Want } from '../samples.ts'
 import { fromStrudel, looksLikeStrudel, type Imported } from '../strudel.ts'
 import { surprise } from '../surprise.ts'
+import { tidy } from '../tidy.ts'
 import { createEditor, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
 import { Jam, JAM_KEYS } from './jam.ts'
 import { field, Stage, viewsOf } from './stage.ts'
@@ -123,6 +124,20 @@ $('#play').onclick = $('#cue').onclick = () => toggle()
 // After a click the keyboard goes back to the music: space plays, 1 to 8 are effects.
 addEventListener('click', e => { if (e.detail) (e.target as HTMLElement).closest?.<HTMLElement>('button:not(#panel *)')?.blur() })
 $('#surprise').onclick = () => { replace(surprise()); say('A new song. Undo brings the old one back.') }
+$('#tidy').onclick = () => {
+  if (jam.active) jam.stop()
+  const old = view.state.doc.toString()
+  if (new Program(old, sounds).problems.length) return say('Fix the underlined part first, then tidy up.')
+  const { code, saved } = tidy(old, sounds)
+  if (code === old) return say('Nothing to tidy: this is as short as I can make it.')
+  // Only the part that changed is replaced, so what is playing stays lit and the cursor stays close.
+  let a = 0, z = 0
+  while (old[a] === code[a]) a++
+  while (z < Math.min(old.length, code.length) - a && old.at(-1 - z) === code.at(-1 - z)) z++
+  view.dispatch({ changes: { from: a, to: old.length - z, insert: code.slice(a, code.length - z) }, userEvent: 'input.tidy' })
+  compile(true)
+  say(`Same music, ${Math.max(1, Math.round(saved * 100))}% less code. Undo brings the old text back.`)
+}
 
 /** Songs of yours that something else replaced, newest first. */
 const kept = (): string[] => { try { return JSON.parse(store.get('kept') ?? '[]') } catch { return [] } }
