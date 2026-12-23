@@ -96,6 +96,7 @@ export const MODS: Record<string, Mod> = {
   reverse: { group: 'time', about: 'Backwards.', eg: '.reverse', shapes: true },
   every: { group: 'time', about: 'On every 4th bar (or any number), do something to it. A third number says which bar, from 0.', eg: '.every(4, reverse)', shapes: true },
   ratchet: { group: 'time', about: 'Split each hit into this many. (1, 1, 1, 3) splits only the last beat.', eg: '.ratchet(1, 1, 1, 3)', def: 2, range: [1, 16], shapes: true },
+  chop: { group: 'time', about: 'Cut a recording into this many pieces, played in order. What comes after works on the pieces: .chop(8).reverse, .chop(16).chance(0.7)', eg: '.chop(8)', def: 8, range: [1, 128], shapes: true },
   human: { group: 'time', about: 'Loosen timing and loudness, 0 to 1.', eg: '.human(0.3)', def: 0.3, range: [0, 1] },
 
   oct: { group: 'pitch', about: 'Move by octaves.', eg: '.oct(-1)', def: 1, range: [-4, 4] },
@@ -141,7 +142,7 @@ export const VALUES: Record<string, Word> = {
 
 export const FUNCS: Record<string, Word> = {
   dice: { about: 'Invent a pattern. Click the word for another; the number remembers it.', eg: 'bass(dice(7))' },
-  turn: { about: 'Take turns: a different one each bar.', eg: '.up(turn(0, 0, 5, 7))' },
+  turn: { about: 'Take turns: a different one each bar. Add “over 16” to share 16 bars out between them.', eg: '.up(turn(0, 5) over 8)' },
   pick: { about: 'Choose one at random each bar.', eg: 'pick(3, 5, 8)' },
   chance: { about: 'True this often, 0 to 1.', eg: 'if chance(0.3) { crash[x] }' },
   rand: { about: 'A random number each bar, 0 to 1 or between two numbers.', eg: 'rand(200, 800)' },

@@ -4,7 +4,7 @@
 import { Oops, type Ast, type Expr, type Param as FnParam, type Problem, type Scene, type Stmt } from './ast.ts'
 import { dice } from './dice.ts'
 import { Parser } from './parse.ts'
-import { rand, refill, speed, spend, TooMuch, toPat, type Ev, type Node, type Pat, type Src, type Val } from './pattern.ts'
+import { rand, refill, speed, spend, TooMuch, toPat, type Cut, type Ev, type Node, type Pat, type Src, type Val } from './pattern.ts'
 import { parseSteps } from './steps.ts'
 import { degreeToMidi, diatonic, keyFromChord, mod, near, parseKey, voice, type Chord, type Key } from './theory.ts'
 import { ARPS, closest, FUNCS, KEYWORDS, KITS, MODS, SETTINGS, SOUNDS, VALUES, VOWELS, type Sound } from './words.ts'
@@ -22,6 +22,8 @@ export type Note = {
   d: number
   midi: number | null
   slice: number
+  /** The part of the recording to play, if not all of it. */
+  cut?: Cut
   vel: number
   p: Record<string, Param>
   src: Src[]
@@ -312,6 +314,7 @@ class Run {
       const a = this.truth(this.eval(e.a, scope), e.a.src)
       return { k: 'bool', b: op === 'and' ? a && this.truth(this.eval(e.b, scope), e.b.src) : a || this.truth(this.eval(e.b, scope), e.b.src) }
     }
+    if (op === 'over' && e.a.k === 'call' && e.a.f.k === 'name' && e.a.f.name === 'turn' && !scope.get('turn')) return this.turnOver(e.a, e.b, scope)
     const a = this.eval(e.a, scope), b = this.eval(e.b, scope)
     if (op === '==' || op === '!=') {
       const same = a.k === 'word' && b.k === 'word' ? a.w === b.w : this.matches(a, b, e.src)
@@ -350,6 +353,15 @@ class Run {
     }
     const c = COMPARE[op]
     return { k: 'bool', b: c(this.number(a, e.a.src), this.number(b, e.b.src)) }
+  }
+
+  /** turn(a, b) over 8: a for four bars, then b for four. */
+  turnOver(e: Extract<Expr, { k: 'call' }>, by: Expr, scope: Scope): Value {
+    const args = e.args.map(a => this.eval(a, scope)), xs = args.length === 1 && (args[0].k === 'tuple' || args[0].k === 'range') ? this.items(args[0], e.src) : args
+    const n = this.number(this.eval(by, scope), by.src)
+    if (!xs.length) throw new Oops('turn needs some things to choose from.', e.src)
+    if (!(n >= xs.length)) throw new Oops(`${count(xs.length, 'thing')} need at least ${count(xs.length, 'bar')} to take turns over.`, by.src, String(xs.length))
+    return xs[Math.min(xs.length - 1, Math.floor((mod(this.bar, n) * xs.length) / n + 1e-9))]
   }
 
   // ───────── patterns and sounds ─────────
@@ -623,6 +635,22 @@ function shape(name: string, p: Pat, arg: (t: number) => number, seed: number): 
       spend(n)
       return Array.from({ length: n }, (_, i) => ({ ...e, t: e.t + (i * e.d) / n, d: e.d / n, vel: e.vel * (i ? 0.8 : 1) }))
     }))
+    case 'chop': return make(b => {
+      // A long recording carries on into later bars, and so do its pieces.
+      const out: Ev[] = []
+      for (let k = Math.min(b, Math.min(64, Math.max(1, p.len))); k >= 0; k--) for (const e of q(b - k)) {
+        const n = Math.min(128, Math.max(1, Math.round(arg(b - k + e.t)))), [from, to] = e.cut ?? [0, 1], w = (to - from) / n
+        // Pieces stay in the bar they were asked for, unless the note itself sits outside it.
+        const home = (t: number) => (e.t < 0 || e.t >= 1 - 1e-7 ? 0 : Math.floor(t + 1e-7))
+        for (let i = 0; i < n; i++) {
+          const t = e.t + (i * e.d) / n
+          if (home(t) !== k) continue
+          spend(1)
+          out.push({ ...e, t: t - k, d: e.d / n, cut: [from + i * w, from + (i + 1) * w] })
+        }
+      }
+      return out
+    })
     case 'mutate': return make(b => q(b).flatMap((e, i) => {
       if (rand(seed, b, e.t, i) >= arg(b + e.t)) return [e]
       const r = rand(seed, b, e.t, i, 1)
@@ -649,7 +677,7 @@ function rhythm(notes: Pat, hits: Pat): Pat {
       const row = [...groups].sort((x, y) => x[0] - y[0]).map(g => g[1])
       if (!row.length) return []
       const start = before(b)
-      return at(b).flatMap((h, i) => row[(start + i) % row.length].map(n => ({ t: h.t, d: h.d, vel: n.vel * h.vel, v: n.v, src: [...n.src, ...h.src] })))
+      return at(b).flatMap((h, i) => row[(start + i) % row.length].map(n => ({ t: h.t, d: h.d, vel: n.vel * h.vel, v: n.v, src: [...n.src, ...h.src], ...(n.cut && { cut: n.cut }) })))
     },
   }
 }
@@ -701,7 +729,7 @@ function realize(l: Layer, meta: Sound, s: Setup): Note[] {
       t += (rand(11, c, e.t, i, l.id.charCodeAt(0)) - 0.5) * human * 0.02
       vel *= 1 - rand(17, c, e.t, i) * human * 0.5
     }
-    const base = { track: l.id, sound: l.sound, d: e.d * plain('length', 1), vel, p, src, lit: l.lit, slice: 0 }
+    const base = { track: l.id, sound: l.sound, d: e.d * plain('length', 1), vel, p, src, lit: l.lit, slice: 0, ...(e.cut && { cut: e.cut }) }
     if (meta.kind === 'slice') return [{ ...base, t, midi: null, slice: e.v.k === 'deg' ? e.v.n : 0 }]
 
     const chord = p.stay ? null : s.chordAt(t0)

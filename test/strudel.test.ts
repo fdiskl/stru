@@ -133,7 +133,7 @@ test('arithmetic on patterns is followed, and written out when there is no tidy 
 test('long parts stay short: loops are found, and coming and going becomes an if', () => {
   assert.match(port('note("c3 e3").s("piano").mask("<0 1@3>/8")').code, /if bar % 32 >= 8 \{\n  piano\[c3 e3\]\n\}/)
   assert.match(port('note("<c2 e2>").off(1/8, x => x.add(note(12))).slow(2)').code, /sine\[c2 \| e2\]\.up\(12\)\.shift\(0\.125\)\.slow\(2\)/)
-  assert.match(port('s("amen").slice(8, "0 1 <2 6> 3")').code, /break\[1\.\.\.2\.\.\.3\.\.\.4\.\.\. \| 1\.\.\.2\.\.\.7/)
+  assert.match(port('s("amen").slice(8, "0 1 <2 6> 3")').code, /break\[1234 \| 1274\]/)
 })
 test('objects, several parameters, register and all()', () => {
   assert.equal(port("samples({ bd: 'x.wav' }, 'https://a.b/')\nnote(\"c3\").echoWith(3, 1/8, (x, i) => x.add(note(i * 12)))").p.bar(1).notes.length, 3)
@@ -146,4 +146,10 @@ test('decay without sustain is a pluck, with sustain it holds', () => {
   assert.doesNotMatch(port('note("c3 e3").s("sawtooth").decay(.1).sustain(.6)').code, /decay|sustain/)
   assert.match(port('note("c3 e3").adsr("0.01:.2:0:.1")').code, /\.attack\(0\.01\)\.decay\(0\.2\)\.release\(0\.1\)/)
   assert.match(port('note("c3 e3".add("<0 2>")).decay(.1).sustain(0).off(1/8, x => x.add(note(12)))').code, /\.decay\(0\.1\)[^]*\.decay\(0\.1\)/)
+})
+
+test('what repeats is said once', () => {
+  assert.match(port('note("a*2.05")').code, /\[a3\]\.fast\(2\.05\)/)
+  assert.match(port('note("<c3 f3 g3 c3>").struct("x(5,8)").add(note("0"))').code, /\[c3 \| f3 \| g3 \| c3\]\.rhythm\[/)
+  assert.match(port('note("c3 e3 g3 [e3 d3]").add(note("<0 5 7 0>/4")).clip("<.5 1 2 1.5>/8")').code, /\.up\(turn\(0, 5, 7, 0\) over 16\)\.length\(turn\(0\.5, 1, 2, 1\.5\) over 32\)/)
 })

@@ -489,6 +489,8 @@ export class Engine {
     const kit = String(n.p.kit ?? 'club')
     let offset = 0, len: number, rate = 1, fade = now(n.p.release, 0.03)
     let buf: AudioBuffer
+    // One piece of a recording. It ends where the next piece begins.
+    const piece = () => { offset = n.cut![0] * buf.duration; len = Math.min(len, ((n.cut![1] - n.cut![0]) * buf.duration) / rate); fade = Math.min(fade, 0.012) }
     if (own || meta.kind === 'slice') {
       buf = own?.buffer ?? this.cached(`break/${kit}`, () => [drawBreak(ctx.sampleRate, kit)])
       if (meta.kind === 'slice') {
@@ -497,11 +499,14 @@ export class Engine {
         else if (own.bars) rate = buf.duration / (own.bars * barSec)
         rate *= 2 ** ((now(n.p.up, 0) + 12 * now(n.p.oct, 0)) / 12)
         offset = n.slice > 0 ? (((n.slice - 1) % 8) / 8) * buf.duration : 0
-        len = Math.min(dur, (buf.duration - offset) / rate)
+        const whole = n.slice > 0 ? buf.duration / 8 : buf.duration
+        len = Math.min(dur, n.cut ? ((n.cut[1] - n.cut[0]) * whole) / rate : (buf.duration - offset) / rate)
+        if (n.cut) offset += n.cut[0] * whole
         fade = Math.min(fade, 0.012)
       } else {
         rate = 2 ** (((n.midi ?? own!.root) - own!.root) / 12) * (own!.bars ? buf.duration / (own!.bars * barSec) : 1)
         len = Math.min(n.p.length === undefined ? 1e9 : dur, buf.duration / rate)
+        if (n.cut) piece()
       }
     } else if (n.sound === 'piano') {
       buf = this.cached(`piano/${n.midi}`, () => [drawPiano(ctx.sampleRate, n.midi!)])
@@ -517,6 +522,7 @@ export class Engine {
       const sustained = n.sound === 'noise' || n.sound === 'vinyl'
       // Drums ring out unless you ask for them to be shorter.
       len = sustained || n.p.length !== undefined ? dur : buf.duration / rate
+      if (n.cut && !sustained) piece()
       if (n.sound === 'openhat') this.openHats = [...this.openHats.filter(h => h.t > time - 4), { t: time, g }]
     }
     s.buffer = buf

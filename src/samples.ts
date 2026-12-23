@@ -9,6 +9,29 @@ export type Bank = Map<string, string[] | Record<string, string[]>>
 /** A recording some imported code needs, and how it is to be played. */
 export type Want = { name: string; url: string; kind: SoundKind; root: number; bars?: number }
 
+const KINDS: SoundKind[] = ['drum', 'mono', 'poly', 'slice']
+/** What goes in a share link: the code, and where its samples are. */
+export function pack(code: string, wants: Want[]): string {
+  return wants.length ? `${code}\0${JSON.stringify(wants.map(w => [w.name, w.url, w.kind, w.root, ...(w.bars ? [w.bars] : [])]))}` : code
+}
+/** Anyone can write a link, so only what makes sense gets through. */
+export function unpack(text: string, taken: (name: string) => boolean = () => false): { code: string; wants: Want[] } {
+  const at = text.indexOf('\0')
+  if (at < 0) return { code: text, wants: [] }
+  const code = text.slice(0, at), wants: Want[] = []
+  try {
+    const list: unknown = JSON.parse(text.slice(at + 1))
+    if (Array.isArray(list)) for (const x of list.slice(0, 200)) {
+      if (!Array.isArray(x)) continue
+      const [name, url, kind, root, bars] = x as unknown[]
+      if (typeof name !== 'string' || !/^[A-Za-z_]\w{0,40}$/.test(name) || taken(name) || wants.some(w => w.name === name)) continue
+      if (typeof url !== 'string' || !/^https:\/\//.test(url) || !KINDS.includes(kind as SoundKind) || typeof root !== 'number' || !(root >= 0 && root <= 127)) continue
+      wants.push({ name, url, kind: kind as SoundKind, root, ...(typeof bars === 'number' && bars > 0 && bars <= 1024 ? { bars } : {}) })
+    }
+  } catch { /* the code is still good */ }
+  return { code, wants }
+}
+
 /** github:user/repo/branch/folder and friends → a real address. */
 export function address(s: string, file = ''): string {
   s = s.replace(/^bubo:/, 'github:Bubobubobubobubo/dough-')

@@ -23,7 +23,9 @@ export type Node =
   | { k: 'named'; pat: Pat; src: Src } // …and once it has been looked up
 
 /** t and d are in bars, relative to the start of the queried cycle. */
-export type Ev = { t: number; d: number; v: Val; vel: number; src: Src[] }
+export type Ev = { t: number; d: number; v: Val; vel: number; src: Src[]; cut?: Cut }
+/** Which part of a recording to play, from 0 to 1. */
+export type Cut = [from: number, to: number]
 
 /** A pattern as a value: a function from bar number to events. */
 export type Pat = { q: (c: number) => Ev[]; len: number; steps: number }

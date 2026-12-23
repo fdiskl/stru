@@ -182,3 +182,18 @@ test('what newcomers type first', () => {
   assert.deepEqual(times('swing = 0.5\nhat[xxxxxxxx]').slice(0, 3), [0, 3, 4])
   assert.deepEqual(times('swing = 0.5\nhat[xxxxxxxx]\nshaker[xxxxxxxxxxxxxxxx]').slice(0, 3), [0, 2, 4])
 })
+
+test('chop plays a recording in pieces, across bars, and they can be rearranged', () => {
+  const cuts = (src: string, b: number) => new Program(src).bar(b).notes.sort((x, y) => x.t - y.t).map(n => [+(n.t - b).toFixed(3), +n.cut![0].toFixed(3)])
+  assert.deepEqual(cuts('break[x].slow(2).chop(4)', 0), [[0, 0], [0.5, 0.25]])
+  assert.deepEqual(cuts('break[x].slow(2).chop(4)', 1), [[0, 0.5], [0.5, 0.75]])
+  assert.deepEqual(cuts('break[x].chop(4).reverse', 3), [[0, 0.75], [0.25, 0.5], [0.5, 0.25], [0.75, 0]])
+})
+test('turn … over shares the bars out, and %3 repeats a bar three more times', () => {
+  const at = (src: string, n: number) => Array.from({ length: n }, (_, b) => new Program(src).bar(b).notes[0]?.midi)
+  assert.deepEqual(at('sine[c3].up(turn(0, 5) over 4)', 5), [48, 48, 53, 53, 48])
+  assert.deepEqual(at('riff = [c3 | d3]\nsine(turn(riff, [e3]) over 4)', 4), [48, 50, 52, 52])
+  assert.match(new Program('sine[c3].up(turn(0, 5) over 1)').problems[0].msg, /at least 2 bars/)
+  assert.deepEqual(at('sine[c3 | %3 | d3]', 6), [48, 48, 48, 48, 50, 48])
+  assert.equal(new Program('sine[c3 | %99]').problems.length, 1)
+})

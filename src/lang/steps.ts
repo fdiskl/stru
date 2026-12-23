@@ -62,8 +62,11 @@ export class Steps {
       }
       if (ch === '%') {
         if (!bars.length || items.length || lead) throw new Oops('“%” repeats the bar before it, like [1..5 | %].', here)
-        this.pos++
-        bars.push(bars.at(-1)!)
+        // %7 is seven more of the same.
+        const m = this.re(/%(\d*)/y)!, n = m[1] ? Number(m[1]) : 1
+        if (n < 1 || n > 64) throw new Oops('“%4” repeats the bar before it 4 more times. It goes from 1 to 64.', [this.pos, this.pos + m[0].length], '%')
+        this.pos += m[0].length
+        for (let i = 0; i < n; i++) bars.push(bars.at(-1)!)
         fresh = false
         this.ws()
         if (this.pos < this.end && !/[|\]]/.test(this.text[this.pos])) throw new Oops('“%” stands for a whole bar, so it needs a “|” after it.', [this.pos, this.pos + 1], '|')

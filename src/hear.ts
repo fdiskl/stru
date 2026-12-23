@@ -13,6 +13,10 @@ export type V = {
   x?: number | string
   /** Which eighth of a drum break, from 1. */
   slice?: number
+  /** The part of the recording that plays, from 0 to 1. */
+  cut?: [number, number]
+  /** Pieces put back together: how to take them apart again. */
+  chop?: string
   /** The recording is sped up or slowed down to last this many bars. */
   bars?: number
   note?: number; n?: number; s?: string; chord?: string; up?: number
@@ -24,6 +28,8 @@ export type V = {
   soft?: true
   /** One of several in “a | b”, where only one plays. */
   pick?: true
+  /** Which layers of the original it came through. */
+  from?: string
   fx: Record<string, string>
 }
 type Hap = { b: number; e: number; pb: number; pe: number; v: V; loose?: true }
@@ -68,7 +74,8 @@ const retime = (p: Pat, to: (t: number) => number, back: (t: number) => number) 
   new Pat((b, e) => p.q(to(b), to(e)).map(h => ({ ...h, b: back(h.b), e: back(h.e), pb: back(h.pb), pe: back(h.pe) })))
 const fast = (p: Pat, n: number): Pat => (n === 1 ? p : n > 0 ? retime(p, t => t * n, t => t / n) : n < 0 ? rev(fast(p, -n)) : silence)
 const late = (p: Pat, x: number) => (x === 0 ? p : retime(p, t => t - x, t => t + x))
-const stack = (ps: Pat[]) => new Pat((b, e) => ps.flatMap(p => p.q(b, e)))
+const via = (v: V, from: string | undefined): V => (from ? { ...v, from: (v.from ?? '') + from } : v)
+const stack = (ps: Pat[]) => (ps.length === 1 ? ps[0] : new Pat((b, e) => ps.flatMap((p, i) => p.q(b, e).map(h => ({ ...h, v: via(h.v, `${i}.`) })))))
 /** A different pattern each cycle, all sharing one clock. */
 const byCycle = (f: (c: number) => Pat) => cycles((c, b, e) => f(c).q(b, e))
 const slowcat = (ps: Pat[]) => (ps.length === 1 ? ps[0] : ps.length ? byCycle(c => late(ps[mod(c, ps.length)], c - Math.floor(c / ps.length))) : silence)
@@ -90,18 +97,19 @@ const overlap = (a: Hap, b: Hap): { pb: number; pe: number } | null => {
 }
 /** Combine two patterns, keeping the timing of the first. */
 const both = (a: Pat, b: Pat, f: (x: V, y: V) => V | null) => new Pat((qb, qe) => a.q(qb, qe).flatMap(h =>
-  b.q(h.b, h.e).flatMap(r => { const at = r.loose ? { pb: h.pb, pe: h.pe } : overlap(h, r), v = at && f(h.v, r.v); return v ? [{ ...h, ...at, v }] : [] })))
+  b.q(h.b, h.e).flatMap(r => { const at = r.loose ? { pb: h.pb, pe: h.pe } : overlap(h, r), v = at && f(h.v, r.v); return v ? [{ ...h, ...at, v: h.v.from || r.v.from ? via({ ...v, from: h.v.from }, r.v.from) : v }] : [] })))
 /** Let one pattern choose, from moment to moment, which other pattern is heard. */
-const join = (by: Pat, f: (v: V) => Pat) => new Pat((qb, qe) => by.q(qb, qe).flatMap(o => f(o.v).q(o.pb, o.pe)))
+const join = (by: Pat, f: (v: V) => Pat) => new Pat((qb, qe) => by.q(qb, qe).flatMap(o => { const got = f(o.v).q(o.pb, o.pe); return o.v.from ? got.map(h => ({ ...h, v: via(h.v, o.v.from) })) : got }))
 
 const yes = (v: V) => !(v.x === 0 || v.x === 'false' || v.x === 'f' || v.x === '~' || v.x === '-')
 const struct = (p: Pat, m: Pat) => new Pat((qb, qe) => m.q(qb, qe).filter(h => yes(h.v)).flatMap(h =>
   p.q(h.b, h.e).flatMap(r => { const at = r.loose ? { pb: h.pb, pe: h.pe } : overlap(h, r); return at ? [{ b: h.b, e: h.e, ...at, v: r.v }] : [] })))
 const rev = (p: Pat): Pat => cycles((c, b, e) => { const f = (t: number) => 2 * c + 1 - t; return p.q(f(e), f(b)).map(h => ({ ...h, b: f(h.e), e: f(h.b), pb: f(h.pe), pe: f(h.pb) })) })
-const split = (p: Pat, n: number) => new Pat((qb, qe) => p.q(qb, qe).flatMap(h => {
+const split = (p: Pat, n: number, f: (v: V, i: number) => V = v => v) => new Pat((qb, qe) => p.q(qb, qe).flatMap(h => {
   const w = (h.e - h.b) / n
-  return Array.from({ length: n }, (_, i) => ({ ...h, b: h.b + i * w, e: h.b + (i + 1) * w })).flatMap(x => { const pb = Math.max(x.b, h.pb), pe = Math.min(x.e, h.pe); return pe - pb > E ? [{ ...x, pb, pe }] : [] })
+  return Array.from({ length: n }, (_, i) => ({ ...h, v: f(h.v, i), b: h.b + i * w, e: h.b + (i + 1) * w })).flatMap(x => { const pb = Math.max(x.b, h.pb), pe = Math.min(x.e, h.pe); return pe - pb > E ? [{ ...x, pb, pe }] : [] })
 }))
+const piece = (v: V, i: number, n: number): V => { const [a, b] = v.cut ?? [0, 1]; return { ...v, cut: [a + ((b - a) * i) / n, a + ((b - a) * (i + 1)) / n] } }
 const hits = (h: number, n: number, r: number) => { const b = bjorklund(h, n); return b.map((_, i) => b[mod(i - r, n)]) }
 const X = pure(plain('x'))
 const euclid = (h: number, n: number, r: number): Pat => (n < 0 ? legato(h, -n, r) : n < 1 || n > 256 ? silence : fastcat(hits(Math.abs(h), n, r).map(on => (on === h > 0 ? X : silence))))
@@ -412,13 +420,18 @@ export class Hearing {
         return each(0, n => both(at, p, (i, v) => ({ ...v, slice: Math.floor((mod(Math.round(amount(i)), n) / n) * 8) + 1, ...(own && name === 'splice' && longest ? { bars: n * longest } : {}) })))
       }
       // Stretched over n bars, a loop starts once every n bars. The built-in break always fills one.
-      case 'fit': return p.map((v, h) => (this.h.loose(v.s ?? '') ? { ...v, bars: +(h.e - h.b).toFixed(4) } : v))
+      case 'fit': return p.map((v, h) => (this.h.loose(v.s ?? '') ? { ...v, bars: +((h.e - h.b) / (v.cut ? v.cut[1] - v.cut[0] : 1)).toFixed(4) } : v))
       case 'loopAt': if (this.h.loose(p.q(0, 1)[0]?.v.s ?? '')) return each(0, n => fast(p, 1 / n).map(v => ({ ...v, bars: n })))
         return /break|amen/.test(p.q(0, 1)[0]?.v.s ?? '') ? p : each(0, n => fast(p, 1 / n))
       case 'as': { const names = String(by(0).q(0, 1)[0]?.v.x ?? '').split(':'); return p.map(v => String(v.x ?? '').split(':').reduce((o, bit, i) => { const x = isNaN(Number(bit)) ? bit : Number(bit), k = names[i]; return k === 'clip' || k === 'gain' ? { ...o, [k]: Number(x) } : /^(s|note|n|freq)$/.test(k ?? '') ? { ...o, ...as1({ x, fx: {} }, k), fx: o.fx } : o }, { fx: v.fx } as V)) }
       case 'hush': return silence
       case 'pan': if (typeof a[0] === 'function') return p; break
-      case 'decay': case 'dec': return both(p, by(0), (x, y) => { const s = Math.max(0.01, amount(y)); return x.held ? x : { ...x, fx: { ...x.fx, decay: `.decay(${+s.toFixed(3)})` } } })
+      case 'decay': case 'dec': {
+        // A decay that keeps moving is one setting, not a new one for every note.
+        const [t] = (js[0] && this.h.effect('decay', js)) ?? []
+        if (t && /~|\.\.|drift/.test(t)) return p.map(x => (x.held ? x : { ...x, fx: { ...x.fx, decay: t } }))
+        return both(p, by(0), (x, y) => { const s = Math.max(0.01, amount(y)); return x.held ? x : { ...x, fx: { ...x.fx, decay: `.decay(${+s.toFixed(3)})` } } })
+      }
       case 'sustain': case 'sus': return both(p, by(0), (x, y) => {
         if (amount(y) < 0.15) return { ...x, held: false }
         const { decay: _, ...fx } = x.fx
@@ -434,7 +447,12 @@ export class Hearing {
         if (p.q(0, 1).some(h => this.h.loose(`${kit}_${h.v.s}`))) return p.map(v => (this.h.loose(`${kit}_${v.s}`) ? { ...v, s: `${kit}_${v.s}` } : v))
         break
       }
-      case 'arpWith': case 'chop': case 'striate': this.h.warn(`.${name}(…) (cutting up samples)`); return p
+      case 'chop': case 'striate': {
+        const s = p.q(0, 8)[0]?.v.s ?? ''
+        if (!this.h.loose(s) && !/break|amen/.test(s)) { this.h.warn(`.${name}(…) (cutting up samples)`); return p }
+        return each(0, x => { const n = Math.min(128, Math.max(1, Math.round(x))); return name === 'chop' ? split(p, n, (v, i) => piece(v, i, n)) : fastcat(Array.from({ length: n }, (_, i) => p.map(v => piece(v, i, n)))) })
+      }
+      case 'arpWith': this.h.warn(`.${name}(…) (cutting up samples)`); return p
     }
     const own = this.h.vars.get(name)
     if (own?.k === 'fn') { const g = this.run(own); if (typeof g === 'function') return this.pat(g(...a, p)) }
@@ -501,7 +519,8 @@ const as = (p: Pat, name: string) => p.map(v => as1(v, name))
 // ───────── writing it out ─────────
 
 type Ev = { t: number; d: number; what: string }
-export type Part = { sound: string; inside: string; tail: string; when: string }
+type Laid = { inside: string; tail: string; when: string; /** Parts of a long loop that come back, in order. */ sections?: { each: string[]; bars: number } }
+export type Part = Laid & { sound: string; fx: string[] }
 const near = (x: number) => Math.abs(x - Math.round(x)) < 2e-4
 const show = (x: number) => String(+x.toFixed(4))
 const GRIDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 18, 20, 21, 24, 28, 30, 32, 36, 40, 42, 48, 60, 64, 72, 80, 96]
@@ -510,14 +529,37 @@ export type Kind = 'hit' | 'held' | 'tone'
 export type SoundOf = (v: V) => { to: string; kind: Kind; known: boolean }
 /** “bd:3”, or n(3) with s("bd"). */
 export const nameOf = (v: V) => { const s = v.s ?? 'triangle'; return s.includes(':') ? s.split(':').slice(0, 2).join(':') : v.n ? `${s}:${Math.round(v.n)}` : s }
+/** Pieces of a recording played in order are one recording, chopped. */
+function gather(heard: Heard[], warn: (s: string) => void): Heard[] {
+  if (!heard.some(h => h.v.cut)) return heard
+  const out = heard.filter(h => !h.v.cut), by = new Map<string, Heard[]>()
+  for (const h of heard) if (h.v.cut) { const { cut: _, ...v } = h.v, k = `${h.d.toFixed(5)}${JSON.stringify(v)}`; by.set(k, [...(by.get(k) ?? []), h]) }
+  for (const hs of by.values()) {
+    hs.sort((a, b) => a.t - b.t)
+    for (let i = 0; i < hs.length;) {
+      const { t, d, v: { cut, ...v } } = hs[i], [a, b] = cut!, n = Math.round(1 / (b - a))
+      let r = 1
+      while (hs[i + r]?.v.cut![0] === a && Math.abs(hs[i + r].t - t - r * d) < 1e-4) r++
+      const fits = (at: (j: number) => number) => i + n * r <= hs.length && hs.slice(i, i + n * r).every((h, j) => Math.abs(h.t - t - j * d) < 1e-4 && Math.abs(h.v.cut![0] - at(Math.floor(j / r)) / n) < 1e-6)
+      // Reversed, each bar is backwards on its own.
+      const each = 1 / (r * d), chop = fits(j => j) ? '' : near(t) && near(n * r * d) && near(each) && Math.round(n * r * d) > 0 && fits(j => fl(j / each) * Math.round(each) + Math.round(each) - 1 - mod(j, Math.round(each))) ? '.reverse' : null
+      if (chop !== null) { out.push({ t, d: d * n * r, v: { ...v, chop: `.chop(${n})${r > 1 ? `.ratchet(${r})` : ''}${chop}` } }); i += n * r; continue }
+      // In some other order, each piece has to be one of the eight slices.
+      if (8 % n) warn('.chop(…) into pieces this small, in a changed order (used eighths)')
+      out.push({ t, d, v: { ...v, slice: Math.floor(a * 8 + 1e-6) + 1 } })
+      i++
+    }
+  }
+  return out.sort((a, b) => a.t - b.t)
+}
 /** Turn notes into lines: same sound, same settings, nothing overlapping. */
 export function writeOut(heard: Heard[], bars: number, random: boolean, soundOf: SoundOf, warn: (s: string) => void): Part[] {
-  type Full = { ev: Ev; bend: number; clip: number; gain: number }
-  const by = new Map<string, { sound: string; kind: Kind; tail: string[]; evs: Full[] }>()
+  type Full = { ev: Ev; bend: number; clip: number; gain: number; from: string }
+  const by = new Map<string, { sound: string; kind: Kind; chop: string; fx: string[]; evs: Full[] }>()
   // A chance that keeps drifting would need a line for every value, so use quarters.
   const drifting = new Set(heard.map(h => (h.v.chance ?? 1).toFixed(2))).size > 4
-  for (const { t, d, v } of heard) {
-    const { to, kind, known } = soundOf(v)
+  for (const { t, d, v } of gather(heard, warn)) {
+    const { to, known, kind: usual } = soundOf(v), kind = v.chop || v.slice ? 'held' : usual
     let what = v.slice ? String(v.slice) : 'x', bend = v.up ?? 0
     if (kind === 'tone') {
       const c = v.chord ? chordName(v.chord) : null
@@ -530,36 +572,63 @@ export function writeOut(heard: Heard[], bars: number, random: boolean, soundOf:
         what = `${noteName(whole).toLowerCase()}${Math.floor(whole / 12) - 1}`
       }
     }
-    const chance = drifting ? Math.max(0.25, Math.round((v.chance ?? 1) * 4) / 4) : v.chance ?? 1, tail = [...Object.values(v.fx), ...(chance < 0.999 ? [`.chance(${show(+chance.toFixed(2))})`] : [])], id = `${to}|${tail.join()}|${bend}|${v.s?.includes('_808') ?? ''}`
-    if (!by.has(id)) by.set(id, { sound: to, kind, tail: [...(bend ? [`.up(${show(bend)})`] : []), ...tail], evs: [] })
-    by.get(id)!.evs.push({ ev: { t, d, what }, bend, clip: kind === 'hit' ? 1 : v.clip ?? 1, gain: Math.min(2, +((v.gain ?? 1) * (v.vel ?? 1)).toFixed(3)) })
+    const chance = drifting ? Math.max(0.25, Math.round((v.chance ?? 1) * 4) / 4) : v.chance ?? 1, tail = [...Object.values(v.fx), ...(chance < 0.999 ? [`.chance(${show(+chance.toFixed(2))})`] : [])], id = `${to}|${tail.join()}|${v.s?.includes('_808') ?? ''}|${v.chop ?? ''}`
+    if (!by.has(id)) by.set(id, { sound: to, kind, chop: v.chop ?? '', fx: tail, evs: [] })
+    by.get(id)!.evs.push({ ev: { t, d, what }, bend, from: v.from ?? '', clip: kind === 'hit' ? 1 : v.clip ?? 1, gain: Math.min(2, +((v.gain ?? 1) * (v.vel ?? 1)).toFixed(3)) })
   }
   const out: Part[] = []
-  for (const g of by.values()) for (const [clip, evs] of splitBy(g.evs, 'clip', warn)) for (const { evs: part, vol } of levels(evs)) {
-    const tail = [...g.tail, ...(clip !== 1 ? [`.length(${show(Math.min(8, Math.max(0.05, clip)))})`] : []), ...(vol && !g.tail.some(t => t.startsWith('.vol')) ? [vol] : [])].join('')
-    for (const lane of lanes(part.map(p => p.ev), g.kind)) for (const w of offsets(lane, bars, g.kind, clip === 1, random, warn)) out.push({ sound: g.sound, inside: w.inside, tail: `${w.tail}${tail}`, when: w.when })
+  for (const g of by.values()) {
+    const parts = (all: Full[], say: (s: string) => void): Part[] => apart(all, 'bend', x => x, say).flatMap(([up, evs]) => apart(evs, 'clip', x => Math.min(8, Math.max(0.05, x)), say).flatMap(([clip, evs]) => levels(evs).flatMap(({ evs, vol }) => {
+      const set = [g.chop, up !== '0' ? `.up(${up})` : '', clip !== '1' ? `.length(${clip})` : ''].join(''), fx = [...g.fx, ...(vol && !g.fx.some(t => t.startsWith('.vol')) ? [vol] : [])]
+      return lanes(evs.map(p => p.ev), g.kind).flatMap(lane => offsets(lane, bars, g.kind, clip === '1', random, say).map(w => ({ ...w, sound: g.sound, tail: `${w.tail}${set}`, fx })))
+    })))
+    // Untangling the layers of the original often reads better than one line with everything on it.
+    const from = new Map<string, Full[]>(), said = [new Set<string>(), new Set<string>()]
+    for (const e of g.evs) from.set(e.from, [...(from.get(e.from) ?? []), e])
+    const whole = parts(g.evs, s => said[0].add(s)), split = from.size > 1 && from.size <= 32 && size(whole) > 90 ? [...from.values()].flatMap(evs => parts(evs, s => said[1].add(s))) : null
+    const better = split && size(split) < size(whole) * 0.85
+    said[better ? 1 : 0].forEach(warn)
+    out.push(...(better ? split : whole))
   }
   return out
 }
-function splitBy<T extends { ev: Ev }, K extends keyof T>(evs: T[], k: K, warn: (s: string) => void): [number, T[]][] {
+/** How long some lines are to read. The same pattern twice only counts once: it gets a name. */
+const size = (ps: Laid[]) => { const seen = new Set<string>(); let n = 0; for (const p of ps) { n += 24 + p.tail.length + (p.when ? 20 : 0); for (const x of p.sections?.each ?? [p.inside]) { if (!seen.has(x)) n += x.length; seen.add(x) } } return n }
+/** One setting for everything if there is one, otherwise a line for each value. */
+function apart<T extends { ev: Ev }, K extends keyof T>(evs: T[], k: K, fit: (x: number) => number, warn: (s: string) => void): [string, T[]][] {
+  const one = setting(evs.map(e => ({ t: e.ev.t, x: +fit(Number(e[k])).toFixed(4) })))
+  if (one) return [[one, evs]]
   const m = new Map<number, T[]>()
-  for (const e of evs) { const key = +Number(e[k]).toFixed(2); m.set(key, [...(m.get(key) ?? []), e]) }
-  if (m.size <= 8) return [...m]
+  for (const e of evs) { const key = +fit(Number(e[k])).toFixed(2); m.set(key, [...(m.get(key) ?? []), e]) }
+  if (m.size <= 8 || k !== 'clip') return [...m].map(([x, evs]) => [show(x), evs])
   warn('note lengths that keep changing (used the average)')
-  return [[+(evs.reduce((n, e) => n + Number(e[k]), 0) / evs.length).toFixed(2), evs]]
+  return [[show(+(evs.reduce((n, e) => n + fit(Number(e[k])), 0) / evs.length).toFixed(2)), evs]]
+}
+/** One setting for all these notes: a number, a list across the bar, or taking turns. null if nothing that simple fits. */
+function setting(all: { t: number; x: number }[]): string | null {
+  if (new Set(all.map(e => e.x)).size === 1) return show(all[0].x)
+  // Fill in what each slot has to be. Slots nothing plays in don't matter.
+  const fill = (n: number, slot: (t: number) => number) => {
+    const xs: (number | undefined)[] = Array(n).fill(undefined)
+    for (const { t, x } of all) { const i = slot(t); if (xs[i] !== undefined && xs[i] !== x) return null; xs[i] = x }
+    let last = xs.find(x => x !== undefined)!
+    return xs.map(x => (last = x ?? last))
+  }
+  const list = (xs: number[]) => xs.map(show).join(', '), inBar = (n: number) => (t: number) => Math.min(n - 1, fl(mod(t + E, 1) * n))
+  for (const n of [2, 3, 4, 6, 8, 12, 16]) { const xs = fill(n, inBar(n)); if (xs) return list(xs) }
+  for (const n of [2, 3, 4, 5, 6, 7, 8]) { const xs = fill(n, t => mod(fl(t), n)); if (xs) return `turn(${list(xs)})` }
+  for (const hold of [32, 16, 12, 8, 6, 4, 3, 2]) for (let n = 2; n <= 16 && n * hold <= 64; n++) { const xs = fill(n, t => fl(mod(fl(t), n * hold) / hold)); if (xs) return `turn(${list(xs)}) over ${n * hold}` }
+  for (let bars = 2; bars <= 8; bars++) for (const n of [2, 3, 4, 6, 8]) {
+    if (bars * n > 32) continue
+    const xs = fill(bars * n, t => mod(fl(t), bars) * n + inBar(n)(t))
+    if (xs) return `turn(${Array.from({ length: bars }, (_, b) => { const one = xs.slice(b * n, b * n + n); return new Set(one).size === 1 ? show(one[0]) : `(${list(one)})` }).join(', ')})`
+  }
+  return null
 }
 /** Loudness as one .vol(…): the same for all, a list across the bar, or by turns. Otherwise, separate lines. */
 function levels<T extends { ev: Ev; gain: number }>(evs: T[]): { evs: T[]; vol: string }[] {
-  const all = [...new Set(evs.map(e => e.gain))]
-  if (all.length === 1) return [{ evs, vol: all[0] === 1 ? '' : `.vol(${show(all[0])})` }]
-  const list = (n: number, slot: (t: number) => number) => {
-    const xs: (number | undefined)[] = Array(n).fill(undefined)
-    for (const e of evs) { const i = slot(e.ev.t); if (xs[i] !== undefined && xs[i] !== e.gain) return null; xs[i] = e.gain }
-    let last = xs.find(x => x !== undefined)!
-    return xs.map(x => show((last = x ?? last))).join(', ')
-  }
-  for (const n of [2, 3, 4, 6, 8, 12, 16]) { const xs = list(n, t => fl((t - fl(t)) * n)); if (xs) return [{ evs, vol: `.vol(${xs})` }] }
-  for (const n of [2, 3, 4, 8]) { const xs = list(n, t => mod(fl(t), n)); if (xs) return [{ evs, vol: `.vol(turn(${xs}))` }] }
+  const all = [...new Set(evs.map(e => e.gain))], one = setting(evs.map(e => ({ t: e.ev.t, x: e.gain })))
+  if (one) return [{ evs, vol: one === '1' ? '' : `.vol(${one})` }]
   const step = all.length > 6 ? (x: number) => Math.max(0.05, Math.round(x * 5) / 5) : (x: number) => x, m = new Map<number, T[]>()
   for (const e of evs) { const g = step(e.gain); m.set(g, [...(m.get(g) ?? []), e]) }
   return [...m].map(([g, evs]) => ({ evs, vol: g === 1 ? '' : `.vol(${show(g)})` }))
@@ -580,14 +649,25 @@ function lanes(evs: Ev[], kind: Kind): Ev[][] {
   return out
 }
 /** Things nudged off the grid share a .shift(…). */
-function offsets(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: boolean, warn: (s: string) => void): { inside: string; when: string; tail: string }[] {
+function offsets(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: boolean, warn: (s: string) => void): Laid[] {
   const got = layout(evs, bars, kind, steady, random)
-  if (got) return [got]
+  if (got && size([got]) < 75) return [got]
+  const ways: Laid[][] = got ? [[got]] : [], best = () => ways.sort((a, b) => size(a) - size(b))[0]
+  const steps = even(evs, bars, kind)
+  if (steps && (!got || size([steps]) < size([got]) * 0.6)) ways.push([steps])
+  const slid = (part: Ev[], by: number): Laid | null => {
+    const w = layout(part.map(e => ({ ...e, t: e.t - by })).filter(e => e.t > -1e-4), bars - 2, kind, steady, random)
+    return w && { ...w, tail: `${w.tail}${by > 1e-4 ? `.shift(${show(by)})` : ''}` }
+  }
+  // The same thing a little later is easier to read as what it was, moved.
+  if (got) for (const by of [1 / 2, 1 / 4, 3 / 4, 1 / 8, 3 / 8, 1 / 16, 3 / 16, 1 / 3]) { const w = slid(evs, by); if (w && size([w]) < size([got]) * 0.75) ways.push([w]) }
+  if (got && size([got]) > 150) { const w = stretches(evs, bars, kind, steady); if (w && size(w) < size([got]) * 0.8) ways.push(w) }
+  if (ways.length) return best()
   const m = new Map<number, Ev[]>()
   for (const e of evs) { const r = mod(Math.round(mod(e.t * 96, 1) * 200), 200); m.set(r, [...(m.get(r) ?? []), e]) }
   return [...m.values()].flatMap(part => {
-    const by = mod(part[0].t, 1), moved = part.map(e => ({ ...e, t: e.t - by })), w = part.length === evs.length && by === 0 ? null : layout(moved, bars - 2, kind, steady, random)
-    if (w) return [{ ...w, tail: `${w.tail}${by > 1e-4 ? `.shift(${show(by)})` : ''}` }]
+    const by = mod(part[0].t, 1), w = part.length === evs.length && by === 0 ? null : slid(part, by)
+    if (w) return [w]
     warn('some very uneven timing (rounded to the nearest 1/48)')
     const round = (x: number) => Math.round(x * 48) / 48, seen = new Map(part.map(e => [round(e.t), { ...e, t: round(e.t), d: Math.max(1 / 48, round(e.d)) }])), flat = [...seen.values()]
     flat.forEach((e, i) => { if (flat[i + 1]) e.d = Math.min(e.d, flat[i + 1].t - e.t) })
@@ -595,32 +675,116 @@ function offsets(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: b
     return r ? [r] : []
   })
 }
-
-function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: boolean): { inside: string; when: string; tail: string } | null {
-  const look = (e: Ev, from: number) => `${Math.round((e.t - from) * 480)}:${kind === 'hit' ? '' : Math.round(e.d * 480)}:${e.what}`
+/** A long loop made of a few stretches, each repeating something short: an if for each. */
+function stretches(evs: Ev[], bars: number, kind: Kind, steady: boolean): Laid[] | null {
+  const spans: { a: number; b: number; w: Laid }[] = []
+  const at: Ev[][] = Array.from({ length: bars }, () => [])
+  for (const e of evs) { const b = fl(e.t + 1e-4); at[b]?.push({ ...e, t: e.t - b }) }
+  const look = at.map(es => es.map(e => `${Math.round(e.t * 480 + 0.01)}:${kind === 'hit' ? '' : Math.round(e.d * 480 + 0.01)}:${e.what}`).sort().join(' '))
+  let P = 16
+  while (P <= bars / 2 && !look.every((x, i) => i < P + 2 || x === look[i - P])) P++
+  if (P > bars / 2) return null
+  // The first bars can be missing something that was moved later, so look at the second time round.
+  const bar = (i: number) => look[P + mod(i, P)], out: Laid[] = [], short = Array.from({ length: 16 }, (_, i) => i + 1).filter(p => P % p === 0)
+  const reach = (a: number, p: number) => { let b = a; while (b < P && (b < a + p || bar(b) === bar(b - p))) b++; return b }
+  for (let a = 0; a < P;) {
+    const found = short.map(p => ({ p, b: reach(a, p) })).filter(x => x.b >= a + 2 * x.p || (x.p === 1 && !bar(a))).sort((x, y) => y.b - x.b || x.p - y.p)[0]
+    // Nothing repeats from here, so take what there is up to where something does.
+    let b = found?.b ?? a + 1, p = found?.p ?? 0
+    if (!found) { while (b < P && !short.some(p => reach(b, p) >= b + 2 * p)) b++; p = short.find(p => p >= b - a) ?? 0; if (!p) return null }
+    const loop = Array.from({ length: p }, (_, i) => { const k = a + mod(i - a, p); return k < b ? at[P + k] : [] })
+    if (loop.some(x => x.length)) {
+      const n = p * Math.ceil(32 / p), w = layout(Array.from({ length: n }, (_, i) => loop[i % p].map(e => ({ ...e, t: e.t + i }))).flat(), n, kind, steady, false, 1)
+      if (!w || w.when) return null
+      const same = spans.at(-1)
+      spans.push({ a, b, w: same && same.w.inside === w.inside && same.w.tail === w.tail ? same.w : w })
+    }
+    if (spans.length > 8) return null
+    a = b
+  }
+  for (let i = 0; i < spans.length;) {
+    const { a, b, w } = spans[i], q = (spans[i + 1]?.a ?? 0) - a, v = `bar % ${P}`
+    let n = 1
+    while (spans[i + n]?.w === w && spans[i + n].a === a + n * q && spans[i + n].b === b + n * q) n++
+    // The same stretch again and again, right up to the end, is one loop with a rest in it.
+    const round = n > 1 && P % q === 0 && a % q === 0 && a + n * q === P
+    if (round) { out.push({ ...w, when: `${a ? `${v} >= ${a} and ` : ''}bar % ${q} < ${b - a}` }); i += n; continue }
+    out.push({ ...w, when: a === 0 && b === P ? '' : a === 0 ? `${v} < ${b}` : b === P ? `${v} >= ${a}` : b === a + 1 ? `${v} == ${a}` : `${v} >= ${a} and ${v} < ${b}` })
+    i++
+  }
+  return out.length && out.length < 5 ? out : null
+}
+/** Even steps that don't line up with the bar, like 6.1 of them: a loop at an odd speed. */
+function even(evs: Ev[], bars: number, kind: Kind): Laid | null {
+  if (evs.length < 8) return null
+  let gap = Infinity
+  for (let i = 1; i < evs.length; i++) { const d = evs[i].t - evs[i - 1].t; if (d > 1e-4) gap = Math.min(gap, d) }
+  if (kind !== 'hit') for (const e of evs) gap = Math.min(gap, e.d)
+  // Steps per bar, as a short decimal or a simple fraction.
+  let rate = '', r = 1 / gap, by = 1
+  for (; by <= 64 && !rate; by++) if (Math.abs(r * by - Math.round(r * by * 1000) / 1000) < 1e-5) rate = String(+(r * by).toFixed(3))
+  if (!rate || r > 32) return null
+  by--; r = Number(rate) / by
+  const cells: string[] = Array(Math.floor(bars * r)).fill('')
+  for (const e of evs) {
+    const i = Math.round(e.t * r), n = kind === 'hit' ? 1 : Math.round(e.d * r)
+    if (Math.abs(e.t * r - i) > 1e-3 || (kind !== 'hit' && Math.abs(e.d * r - n) > 1e-3)) return null
+    if (i < cells.length) cells[i] = `${e.what}|${n}`
+  }
+  let len = 1
+  while (len <= 64 && !cells.every((c, i) => i < len || c === cells[i - len])) len++
+  if (len > 64 || len * 2 > cells.length) return null
+  const mine = cells.slice(0, len).flatMap((c, i) => { const [what, n] = c.split('|'); return c ? [{ t: i / len, d: Number(n) / len, what }] : [] })
+  if (mine.some(e => e.t + e.d > 1 + 1e-4)) return null
+  const speed = r / len, over = by * len
+  return { inside: steps(mine, len, kind), when: '', tail: Math.abs(speed - 1) < 1e-9 ? '' : speed < 1 && near(1 / speed) && 1 / speed <= 64 ? `.slow(${Math.round(1 / speed)})` : speed >= 0.0625 ? `.fast(${rate}${over > 1 ? `/${over}` : ''})` : 1 / speed <= 64 ? `.slow(${over}/${rate})` : '' }
+}
+/** Set when something turned out not to repeat in the time we listened. */
+let unsettled = false
+/** Write it out, listening for longer if that's what it takes to hear it repeat. */
+export function writeDown(listen: (bars: number) => Heard[] | null, first: Heard[], random: boolean, soundOf: SoundOf, warn: (s: string) => void): Part[] {
+  const go = (heard: Heard[], bars: number): [Part[], Set<string>] => { const said = new Set<string>(); return [writeOut(heard, bars, random, soundOf, s => said.add(s)), said] }
+  unsettled = false
+  let [parts, said] = go(first, 128)
+  if (unsettled && first.length < 5000) {
+    const more = listen(256)
+    if (more) { const [longer, why] = go(more, 256); if (size(longer) < size(parts) * 1.2) { parts = longer; said = why } }
+  }
+  said.forEach(warn)
+  return parts
+}
+function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: boolean, deep = 0, gaps = true): Laid | null {
+  const look = (e: Ev, from: number) => `${Math.round((e.t - from) * 480 + 0.01)}:${kind === 'hit' ? '' : Math.round(e.d * 480 + 0.01)}:${e.what}`
   const perBar: string[] = Array.from({ length: bars }, () => '')
   evs = evs.filter(e => e.t < bars - 1e-4)
   for (const e of evs) { const b = fl(e.t + 1e-4); perBar[b] += `${look(e, b)} ` }
   const repeats = (p: number) => perBar.every((x, i) => i < p || x === perBar[i - p])
   let period = 1
-  while (period < bars / 2 && !repeats(period)) period++
-  if (random && period >= bars / 2) period = 8
+  const most = bars >> 1
+  while (period <= most && !repeats(period)) period++
+  // Something moved later has a gap at the very start that never comes back.
+  let settle = 0
+  if (period > 8) { let p = 1; while (p < period && !perBar.every((x, i) => i < p + 2 || x === perBar[i - p])) p++; if (p < period && p <= most / 2) { period = p; settle = Math.ceil(2 / p) * p } }
+  // It may be one long loop that rests at some point; if not, all we can do is write out the start.
+  const lost = period > most
+  if (lost) { if (!random) unsettled = true; period = random ? 8 : most * 2 }
   // A part that comes and goes: write the loop once, and say when it plays.
-  let when = '', loop = period, from = 0
-  if (period >= 8) for (let p = 1; p <= period / 2 && !when; p++) {
+  let when = '', loop = period, from = settle
+  if (gaps && period >= 8 && !settle) for (let p = 1; p <= period / 2 && !when; p++) {
     if (period % p) continue
     const first: (string | undefined)[] = Array(p).fill(undefined), on = perBar.slice(0, period).map(Boolean)
     const a = on.indexOf(true), b = on.lastIndexOf(true) + 1
     if (b - a === period || on.slice(a, b).includes(false)) break
     if (perBar.slice(a, b).every((x, i) => { const k = (i + a) % p; first[k] ??= x; return first[k] === x }) && b - a >= p) {
       const v = `bar % ${period}`
-      when = a === 0 ? `${v} < ${b}` : b === period ? `${v} >= ${a}` : `${v} >= ${a} and ${v} < ${b}`
+      when = b === a + 1 ? `${v} == ${a}` : a === 0 ? `${v} < ${b}` : b === period ? `${v} >= ${a}` : `${v} >= ${a} and ${v} < ${b}`
       loop = p; from = a % p ? Math.ceil(a / p) * p : a
       if (from + p > b) { when = ''; loop = period; from = 0 }
     }
   }
+  if (lost && !random && !when) { loop = 1; while (loop < 64 && !perBar.slice(loop, 64).every((x, i) => x === perBar[i])) loop++ }
   const mine = evs.filter(e => e.t >= from - E && e.t < from + loop - E).map(e => ({ ...e, t: e.t - from }))
-  let best: { inside: string; size: number; k: number } | null = null
+  let best: { inside: string; size: number; k: number; rows: string[] } | null = null
   for (let k = 1; k <= loop; k++) {
     if (loop % k) continue
     const windows = Array.from({ length: loop / k }, (_, i) => mine.filter(e => e.t >= i * k - E && e.t < (i + 1) * k - E).map(e => ({ ...e, t: (e.t - i * k) / k, d: e.d / k })))
@@ -628,7 +792,7 @@ function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: bo
     const rows = windows.map(w => row(w, kind))
     if (rows.some(r => r === null)) continue
     const inside = rows.map(r => r!.text), size = inside.join('').length + (k > 1 ? 4 : 0)
-    if (!best || size < best.size * 0.7) best = { inside: rows.length > 4 && size > 60 ? lines(inside) : inside.join(' | '), size, k }
+    if (!best || size < best.size * 0.7) best = { inside: written(inside, size), size, k, rows: inside }
     if (rows.every(r => r!.n <= 16)) break
   }
   // Every note the same odd length: put the starts on plain steps and say the length once.
@@ -637,15 +801,64 @@ function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: bo
     if (loop % k || !n || by > 8 || mine.some(e => Math.abs(e.d / k - d) > 1e-4) || (!best && k < d)) continue
     const inside = Array.from({ length: loop / k }, (_, i) => { const cells: string[] = Array(n).fill('.'); for (const e of mine) if (fl(e.t / k + 1e-4) === i) cells[Math.round((e.t / k - i) * n)] = e.what; return cells.every(c => c === '.') ? '.' : cells.join(' ') })
     const size = inside.join('').length + 12
-    if (!best || size < best.size * 0.7) return { inside: inside.length > 4 && size > 60 ? lines(inside) : inside.join(' | '), when, tail: `${k > 1 ? `.slow(${k})` : ''}${Math.abs(by - 1) > 1e-3 ? `.length(${show(by)})` : ''}` }
+    if (!best || size < best.size * 0.7) return { inside: written(inside, size), when, tail: `${k > 1 ? `.slow(${k})` : ''}${Math.abs(by - 1) > 1e-3 ? `.length(${show(by)})` : ''}` }
     break
   }
-  return best && { inside: best.inside, when, tail: best.k > 1 ? `.slow(${best.k})` : '' }
+  // One note a bar, always in the same rhythm: say the rhythm once.
+  if (best && kind === 'tone' && best.size > 40) {
+    const { k } = best, windows = Array.from({ length: loop / k }, (_, i) => mine.filter(e => e.t >= i * k - E && e.t < (i + 1) * k - E).map(e => ({ ...e, t: (e.t - i * k) / k, d: e.d / k })))
+    const whats = windows.map(w => [...new Set(w.map(e => e.what))]), beats = new Set(windows.filter(w => w.length).map(w => row(w.map(e => ({ ...e, what: 'x' })), 'held')?.text))
+    if (whats.every(w => w.length < 2) && beats.size === 1 && windows.some(w => w.length > 2)) {
+      const rows = whats.map(w => w[0] ?? '.'), inside = written(rows, rows.join('').length), tail = `.rhythm[${[...beats][0]}]`
+      if (inside.length + tail.length < best.size * 0.7) return { inside, when, tail: `${tail}${k > 1 ? `.slow(${k})` : ''}` }
+    }
+  }
+  // The same riff on different roots: say it once, and where it moves to.
+  if (best && kind === 'tone' && best.size > 60 && deep < 1) for (let w = 1; w < loop; w++) {
+    if (loop % w) continue
+    const lows = Array.from({ length: loop / w }, () => null as number | null), shapes = new Set<string>()
+    const at = mine.map(e => ({ e, i: fl(e.t / w + 1e-6), notes: e.what.split('+').map(x => midi(x)) }))
+    if (at.some(x => x.notes.includes(null))) break
+    for (const { i, notes } of at) lows[i] ??= notes[0]
+    const key = (i: number) => at.filter(x => x.i === i).map(({ e, notes }) => `${Math.round((e.t - i * w) * 480 + 0.01)}:${Math.round(e.d * 480 + 0.01)}:${notes.map(n => n! - lows[i]!)}`).join(' ')
+    for (let i = 0; i < lows.length && shapes.size < 2; i++) if (lows[i] !== null) shapes.add(key(i))
+    if (shapes.size !== 1 || at.filter(x => x.i === at[0].i).length < 2) continue
+    const home = at[0].i, up = setting(lows.flatMap((x, i) => (x === null ? [] : Array.from({ length: w }, (_, b) => ({ t: i * w + b, x: x - lows[home]! })))).flatMap(e => Array.from({ length: Math.floor(64 / loop) || 1 }, (_, r) => ({ ...e, t: e.t + r * loop }))))
+    if (!up || lows.includes(null)) continue
+    const riff = at.filter(x => x.i === home).map(x => ({ ...x.e, t: x.e.t - home * w })), one = layout(Array.from({ length: Math.ceil(16 / w) + 1 }, (_, r) => riff.map(e => ({ ...e, t: e.t + r * w }))).flat(), w * (Math.ceil(16 / w) + 1), kind, steady, false, 1)
+    if (one && !(one.when && when) && one.inside.length + up.length + 6 < best.size * 0.75) return { ...one, when: one.when || when, tail: `${one.tail}${up === '0' ? '' : `.up(${up})`}` }
+  }
+  // Notes that ring on past the bars they start in need the whole loop.
+  if (!best && when) return layout(evs, bars, kind, steady, random, deep, false)
+  return best && { inside: best.inside, when, sections: sections(best.rows, best.k), tail: best.k > 1 ? `.slow(${best.k})` : '' }
 }
-function lines(xs: string[]): string {
-  const out: string[] = [], per = xs.some(x => x.length > 40) ? 1 : xs.some(x => x.length > 18) ? 2 : 4
-  for (let i = 0; i < xs.length; i += per) out.push(xs.slice(i, i + per).join(' | '))
+/** % for the bar before, %5 for five more of it. */
+const again = (xs: string[]) => {
+  const out: string[] = []
+  for (let i = 0; i < xs.length;) {
+    let n = 1
+    while (i + n < xs.length && xs[i + n] === xs[i]) n++
+    out.push(xs[i], ...(n > 3 || (n > 2 && xs[i].length > 3) ? [`%${n - 1}`] : Array(n - 1).fill(xs[i].length > 3 ? '%' : xs[i])))
+    i += n
+  }
+  return out
+}
+const written = (xs: string[], size: number) => ((xs.length > 4 && size > 60) || (xs.length > 1 && size > 84) ? lines(xs) : again(xs).join(' | '))
+export function lines(all: string[]): string {
+  const xs = again(all), out: string[] = [], per = xs.some(x => x.length > 40) ? 1 : xs.some(x => x.length > 18) ? 2 : 4
+  if (per > 1) for (let i = 0; i < xs.length; i += per) out.push(xs.slice(i, i + per).join(' | '))
+  // Long and short bars together: as many to a line as fit.
+  else for (const x of xs) { if (out.length && out.at(-1)!.length + x.length < 72) out[out.length - 1] += ` | ${x}`; else out.push(x) }
   return `\n  ${out.join(' |\n  ')}\n`
+}
+/** A long loop made of a few parts that keep coming back. */
+function sections(rows: string[], k: number): Laid['sections'] {
+  if (rows.length < 8 || rows.join('').length < 160) return
+  for (const n of [16, 8, 4]) {
+    if (rows.length % n || rows.length / n < 2) continue
+    const each = Array.from({ length: rows.length / n }, (_, i) => rows.slice(i * n, i * n + n)).map(x => (x.every(r => r === '.') ? '.' : written(x, x.join('').length)))
+    if (new Set(each).size <= each.length / 2 || (new Set(each).size < each.length && n >= 8)) return { each, bars: rows.length * k }
+  }
 }
 /** One bar, as steps. Fine detail nests inside its own beat. */
 function row(evs: Ev[], kind: Kind): { text: string; n: number } | null {
@@ -661,8 +874,10 @@ function row(evs: Ev[], kind: Kind): { text: string; n: number } | null {
     const rows = parts.map(p => row(p, kind))
     if (rows.every(r => r)) { const text = rows.map(r => (r!.n === 1 ? r!.text : `[${r!.text}]`)).join(' '); if (n > 16 || text.length < 40) return { text, n: Math.max(...rows.map(r => r!.n)) } }
   }
+  return { text: steps(evs, n, kind), n }
+}
+function steps(evs: Ev[], n: number, kind: Kind): string {
   const cells: string[] = Array(n).fill('.')
   for (const e of evs) { const i = Math.round(e.t * n), k = kind === 'hit' ? 1 : Math.max(1, Math.round(e.d * n)); cells[i] = e.what; for (let j = 1; j < k && i + j < n; j++) cells[i + j] = '' ; cells[i] += '_'.repeat(Math.min(k, n - i) - 1) }
-  const kept = cells.filter(Boolean)
-  return { text: kept.join(kind === 'tone' ? ' ' : ''), n }
+  return cells.filter(Boolean).join(kind === 'tone' ? ' ' : '')
 }

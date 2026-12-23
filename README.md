@@ -83,9 +83,11 @@ scene drop(16) { kick[x...x...x...x...] }
 
 ## Coming from Strudel
 
-Paste a program into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, cut-up samples, exact chord voicings) is listed, not silently dropped.
+Paste a program into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, exact chord voicings) is listed, not silently dropped.
 
-If the song links to its own samples, they're downloaded and kept in your browser under **Sounds**. Some sites don't let other pages download from them. Then the nearest built-in sound plays instead, and the importer says so. A Share link carries only the code, not the samples.
+If the song links to its own samples, they're downloaded and kept in your browser under **Sounds**. Some sites don't let other pages download from them. Then the nearest built-in sound plays instead, and the importer says so. A Share link remembers where the samples are, so whoever opens it hears them too. Recordings of your own stay on your computer.
+
+What repeats is said once: a riff that moves becomes `.up(turn(0, 5, 7, 0) over 16)`, settings several lines share become an effect with a name, and a pattern used twice gets a name as well.
 
 | Strudel | stru |
 | --- | --- |

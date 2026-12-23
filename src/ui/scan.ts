@@ -78,7 +78,7 @@ function literal(text: string, at: number, name: string, sounds: Record<string, 
     if (text[end] === '\n' && /^\s*\n|^\s*(kick|snare|if|for|fn|scene|\w+\s*=)/.test(text.slice(end + 1, end + 40)) && depth) break
   }
   const to = Math.min(text.length, end + 1), body = text.slice(at + 1, end), cells: Cell[] = [], bars: number[] = []
-  const re = /\/\/.*|\d+of\d+(?:\+\d+)?|\d-\d|\d[#b]?(?:'+|,+)?|[xXo]+(?![A-Za-z])|[A-Za-z@][A-Za-z0-9#]*(?:\/[A-G][#b]?)?|\.|_|\||[^\s]/g
+  const re = /\/\/.*|\d+of\d+(?:\+\d+)?|\d-\d|\d[#b]?(?:'+|,+)?|[xXo]+(?![A-Za-z])|[A-Za-z@][A-Za-z0-9#]*(?:\/[A-G][#b]?)?|\.|_|\||%\d*|[^\s]/g
   let m: RegExpExecArray | null, nest = 0, count = 0
   const add = (from: number, len: number, ch: string, kind: Cell['kind'], steps = 1) => {
     cells.push({ from: at + 1 + from, to: at + 1 + from + len, ch, kind })
