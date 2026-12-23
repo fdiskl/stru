@@ -12,7 +12,8 @@ export type Scan = {
   numbers: Src[]
   sliders: { from: number; to: number; value: Src; lo: number; hi: number; x: number }[]
   toggles: { from: number; to: number; on: boolean }[]
-  dice: { from: number; to: number; seed: Src | null }[]
+  /** Words to click for another roll. A bare .shuffle gets its number, in brackets, when it's first clicked. */
+  dice: { from: number; to: number; seed: Src | null; what: 'dice' | 'shuffle' | 'bare' }[]
   names: { name: string; kind: 'fn' | 'value' }[]
   scenes: { name: string; from: number; to: number }[]
 }
@@ -59,8 +60,12 @@ export function scan(text: string, sounds: Record<string, Sound>): Scan {
       if (w === 'toggle' && args && /^(true|false|)$/.test(args[1])) out.toggles.push({ from: at, to: at + w.length + args[0].length, on: args[1] !== 'false' })
       if (w === 'dice' && args) {
         const s = /^\d+/.exec(args[1]), from = at + w.length + rest.indexOf(args[1])
-        out.dice.push({ from: at, to: at + w.length, seed: s ? [from, from + s[0].length] : args[1] ? null : [from, from] })
+        out.dice.push({ from: at, to: at + w.length, seed: s ? [from, from + s[0].length] : args[1] ? null : [from, from], what: 'dice' })
         cls = 'tk-dice'
+      }
+      if (w === 'shuffle' && dotted) {
+        const s = args && /^\d+$/.test(args[1]), from = at + w.length + (s ? rest.indexOf(args[1]) : 0)
+        if (s || !/^\s*\(/.test(rest)) { out.dice.push({ from: at, to: at + w.length, seed: s ? [from, from + args[1].length] : [from, from], what: s ? 'shuffle' : 'bare' }); cls = 'tk-dice' }
       }
       push(at, at + w.length, cls)
     }

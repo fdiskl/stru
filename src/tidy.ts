@@ -17,19 +17,9 @@ const apply = (s: string, edits: Edit[]) => [...edits].sort((a, b) => b.from - a
 
 /** Say the same thing in fewer words. Stops looking after `ms`. */
 export function tidy(source: string, sounds: Record<string, Sound> = SOUNDS, ms = 2500): Tidied {
-  const until = performance.now() + ms, first = new Program(source, sounds)
+  const until = performance.now() + ms, first = new Program(source, sounds), plays = listener(first, source, sounds)
   const done = (code: string) => ({ code, saved: 1 - size(code) / Math.max(1, size(source)) })
   if (first.problems.length) return done(source)
-  // Long enough to hear every “bar % 64” come round.
-  const rounds = [...source.matchAll(/%\s*(\d+)|\bover\s+(\d+)/g)].map(m => Number(m[1] ?? m[2])), bars = Math.min(256, Math.max(64, first.songBars, ...rounds))
-  const wanted: string[] = []
-  const plays = (code: string) => {
-    let p: Program
-    try { p = new Program(code, sounds) } catch { return false }
-    if (p.problems.length) return false
-    for (let b = 0; b < bars; b++) if (print(p, b) !== (wanted[b] ??= print(first, b))) return false
-    return true
-  }
   let code = source
   const failed = new Set<string>()
   const works = (next: string) => {
@@ -52,11 +42,26 @@ export function tidy(source: string, sounds: Record<string, Sound> = SOUNDS, ms 
   return done(code)
 }
 
+/** Tells whether other code plays exactly what this program plays. */
+export function listener(first: Program, source: string, sounds: Record<string, Sound>): (code: string) => boolean {
+  // Long enough to hear every “bar % 64” come round.
+  const rounds = [...source.matchAll(/%\s*(\d+)|\bover\s+(\d+)/g)].map(m => Number(m[1] ?? m[2])), bars = Math.min(256, Math.max(64, first.songBars, ...rounds))
+  const wanted: string[] = []
+  return code => {
+    let p: Program
+    try { p = new Program(code, sounds) } catch { return false }
+    if (p.problems.length) return false
+    for (let b = 0; b < bars; b++) if (print(p, b) !== (wanted[b] ??= print(first, b))) return false
+    return true
+  }
+}
+
 /** Everything about a bar that can be heard. */
 function print(p: Program, b: number): string {
   const bar = p.bar(b), at = (v: unknown, t: number) => (typeof v === 'function' ? (v as (t: number) => number)(t).toFixed(4) : typeof v === 'number' ? v.toFixed(4) : String(v))
   const note = (n: Note) => [n.t.toFixed(4), n.d.toFixed(4), n.sound, n.midi === null ? '' : n.midi.toFixed(3), n.slice, n.cut?.map(x => x.toFixed(4)) ?? '', n.vel.toFixed(4), ...Object.keys(n.p).sort().flatMap(k => {
-    if (k === 'up' || k === 'oct') { if (n.midi !== null) return [] }
+    // These have already had their say in which note it is.
+    if (n.midi !== null && /^(up|oct|stay)$/.test(k)) return []
     return [k, at(n.p[k], n.t), typeof n.p[k] === 'function' ? at(n.p[k], n.t + n.d * 0.6) : '']
   })].join()
   return [bar.tempo, bar.beats, bar.key.name, bar.scene, bar.chords.map(c => `${c.t.toFixed(3)}${c.chord.root}`).join(), ...Object.keys(bar.mix).sort().map(k => `${k}${at(bar.mix[k], b + 0.1)}${at(bar.mix[k], b + 0.7)}`), ...bar.notes.map(note).sort()].join('\n')

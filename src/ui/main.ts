@@ -8,13 +8,17 @@ import { Transport } from '../audio/transport.ts'
 import { dice } from '../lang/dice.ts'
 import { mouse, Program } from '../lang/run.ts'
 import { FUNCS, KEYWORDS, MODS, SETTINGS, SOUNDS, VALUES, type Sound } from '../lang/words.ts'
+import { GUIDE, STEP_HELP, TRY, trySound, whole, type Chapter } from '../guide.ts'
 import { SONGS } from '../songs.ts'
+import { midiFile } from '../midi.ts'
 import { openPacks, pack, unpack, type Want } from '../samples.ts'
 import { fromStrudel, looksLikeStrudel, type Imported } from '../strudel.ts'
 import { surprise } from '../surprise.ts'
 import { tidy } from '../tidy.ts'
-import { createEditor, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
+import { folded, lineAt, named, toNumbers, unfold } from '../unfold.ts'
+import { createEditor, reroll, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
 import { Jam, JAM_KEYS } from './jam.ts'
+import { scan } from './scan.ts'
 import { field, Stage, viewsOf } from './stage.ts'
 
 const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!
@@ -63,6 +67,7 @@ function compile(now = false) {
   next.cues = program.cues.filter(c => next.ast.scenes.some(s => s.name === c.name))
   program = next
   drift = null
+  tools()
   transport.use(next)
   view.dispatch({ effects: [setProblems.of([]), setTracks.of({ tracks: next.tracks, movers: next.movers.map(m => m.src), views: viewsOf(next.tracks, next.bar(Math.floor(transport.position()))) })] })
   sceneMarks()
@@ -107,6 +112,7 @@ const view = createEditor($('#editor'), saved, { sounds: () => sounds, preview, 
   }
   if (u.selectionSet || u.docChanged) tools()
 })
+let midiOn = false
 const jam = new Jam(view, transport, () => compile(true), () => tools())
 const stage = new Stage($<HTMLCanvasElement>('#stage'), view, transport)
 stage.map = p => (drift ? drift.mapPos(Math.min(p, drift.length)) : p)
@@ -130,25 +136,22 @@ $('#tidy').onclick = () => {
   if (new Program(old, sounds).problems.length) return say('Fix the underlined part first, then tidy up.')
   const { code, saved } = tidy(old, sounds)
   if (code === old) return say('Nothing to tidy: this is as short as I can make it.')
-  // Only the part that changed is replaced, so what is playing stays lit and the cursor stays close.
-  let a = 0, z = 0
-  while (old[a] === code[a]) a++
-  while (z < Math.min(old.length, code.length) - a && old.at(-1 - z) === code.at(-1 - z)) z++
-  view.dispatch({ changes: { from: a, to: old.length - z, insert: code.slice(a, code.length - z) }, userEvent: 'input.tidy' })
-  compile(true)
+  swap(code)
   say(`Same music, ${Math.max(1, Math.round(saved * 100))}% less code. Undo brings the old text back.`)
 }
 
 /** Songs of yours that something else replaced, newest first. */
 const kept = (): string[] => { try { return JSON.parse(store.get('kept') ?? '[]') } catch { return [] } }
 function keep(code: string | null) {
-  if (code?.trim() && !SONGS.some(s => s.code === code)) store.set('kept', JSON.stringify([code, ...kept().filter(c => c !== code)].slice(0, 12)))
+  if (code?.trim() && !SONGS.some(s => s.code === code)) store.set('kept', JSON.stringify([code, ...kept().filter(c => c !== code)].slice(0, 40)))
 }
 /** What was last opened, so an untouched song isn't kept as if it were yours. */
 let untouched = ''
-const title = (code: string) => { const p = new Program(code, sounds); return `${p.bar(0).tempo} bpm, ${[...new Set(p.tracks.map(t => t.sound))].slice(0, 4).join(', ') || 'silence'}` }
+/** A short comment on the first line is the song's name. */
+const nameOf = (code: string) => { const m = /^\s*\/\/\s*(.{1,40}?)\s*$/m.exec(code.trimStart().split('\n')[0]); return m?.[1] ?? SONGS.find(s => s.code === code)?.name ?? null }
+const title = (code: string, named = true) => { const name = named && nameOf(code); if (name) return name; const p = new Program(code, sounds); return `${p.bar(0).tempo} bpm, ${[...new Set(p.tracks.map(t => t.sound))].slice(0, 4).join(', ') || 'silence'}` }
 
-function replace(code: string) {
+function replace(code: string, stay = false) {
   if (jam.active) jam.stop()
   const old = view.state.doc.toString()
   if (old !== untouched && old !== code) keep(old)
@@ -157,17 +160,19 @@ function replace(code: string) {
   compile(true)
   program.cues = []
   if (transport.playing) { transport.stop(); transport.play() } else transport.stop()
-  close()
+  before = null
+  if (!stay) close()
 }
 
 // ───────── bottom left: whatever the cursor is on ─────────
 
-let toolKey = ''
+let toolKey = '', offering = ''
 function tools() {
   if (typeof jam === 'undefined') return
   const el = $('#tools'), lit = jam.active ? null : jam.target(), name = lit?.name ?? ''
   const at = view.state.selection.main.head, line = view.state.doc.lineAt(at), roll = scanOf(view.state).dice.find(d => d.from >= line.from && d.to <= line.to)
-  const key = jam.active ? `jam ${jam.name} ${jam.tuned}` : `${name}|${lit?.from}|${roll?.from}`
+  const offers = jam.active ? '' : offered(at)
+  const key = jam.active ? `jam ${jam.name} ${jam.tuned} ${midiOn}` : `${name}|${lit?.from}|${roll?.from} ${roll?.what}|${offers}`
   if (key === toolKey) { if (jam.active) for (const b of el.querySelectorAll<HTMLElement>('.keys button')) b.classList.toggle('down', jam.isDown(b.dataset.key!)); return }
   toolKey = key
   el.replaceChildren()
@@ -178,11 +183,28 @@ function tools() {
       pointerdown: e => { e.preventDefault(); jam.press(k); const up = () => { jam.release(k); removeEventListener('pointerup', up) }; addEventListener('pointerup', up) },
     }, jam.tuned ? String(i + 1) : 'x', h('small', {}, k))))
     el.append(h('b', {}, jam.name), h('span', {}, jam.tuned ? 'Play along on these keys. One row up or down is an octave.' : 'Tap any letter in time. Shift is louder.'), keys,
+      ...(midiOn || !('requestMIDIAccess' in navigator) ? [] : [h('button', { title: 'Play on a keyboard that’s plugged in', click: () => void useMidi() }, 'Use a MIDI keyboard')]),
       h('button', { click: () => jam.double() }, 'Double length'), h('button', { click: () => jam.clear() }, 'Clear'), h('button', { class: 'main', click: () => jam.stop() }, 'Done'))
     return
   }
+  const more = () => {
+    if (offers.includes('o')) el.append(h('button', { title: 'Every step of this line in full, so you can change any of them', click: () => {
+      const r = unfold(view.state.doc.toString(), view.state.selection.main.head, sounds)
+      if ('why' in r) return say(r.why)
+      swap(r.code)
+      say('Written out. It sounds the same, and every step is there to change.')
+    } }, 'Write it out'))
+    if (offers.includes('n')) el.append(h('button', { title: 'Swap note names for numbers that belong to the key', click: () => {
+      const r = toNumbers(view.state.doc.toString(), view.state.selection.main.head, sounds)
+      if ('why' in r) return say(r.why)
+      swap(r.code)
+      say(r.chords ? 'Same notes, as numbers. Take away .stay and they follow the chords.' : `Same notes, as numbers in ${r.key}. Change the key and they move with it.`)
+    } }, 'Turn into numbers'))
+  }
   if (roll) {
-    el.append(h('b', {}, 'dice'), h('button', { click: () => { if (roll.seed) view.dispatch({ changes: { from: roll.seed[0], to: roll.seed[1], insert: String(1 + Math.floor(Math.random() * 999)) } }) } }, 'Roll again'), h('button', { title: 'Turn the dice into steps you can edit', click: () => writeOut(roll.from) }, 'Write out the steps'))
+    el.append(h('b', {}, roll.what === 'dice' ? 'dice' : 'shuffle'), h('button', { click: () => again(roll.from) }, roll.what === 'dice' ? 'Roll again' : 'Try another order'))
+    if (roll.what === 'dice') { el.append(h('button', { title: 'Turn the dice into steps you can edit', click: () => writeOut(roll.from) }, 'Write out the steps')); return }
+    more()
     return
   }
   if (lit) {
@@ -190,9 +212,32 @@ function tools() {
     el.append(h('b', {}, name), h('button', { class: 'main', title: 'Play it with your keyboard', click: () => { jam.start(); if (transport.playing) document.body.classList.add('playing', 'played') } }, 'Jam'),
       h('button', { title: 'Write new steps', click: () => { const l = jam.target(); if (l) view.dispatch({ changes: { from: l.from + 1, to: l.to - 1, insert: dice(Math.floor(Math.random() * 1e6), sounds[name] ? name : 'lead', kind ?? 'mono') }, userEvent: 'input.roll' }) } }, 'Roll new steps'))
     if (kind) el.append(h('button', { click: () => { transport.open(); preview(name) } }, 'Hear it'))
+    more()
     return
   }
-  el.append(h('span', { class: 'hint' }, 'Click steps, drag numbers and notes. While it plays, hold a button on the right.'))
+  if (offers) { more(); return }
+  el.append(h('span', { class: 'hint' }, 'Click steps, drag numbers and notes. While it plays, hold a button on the right. The guide has the rest.'))
+}
+
+const again = (at: number) => { const d = scanOf(view.state).dice.find(d => d.from === at); if (d) reroll(view, d) }
+
+/** What the line under the cursor can be turned into: o for written out, n for numbers. */
+function offered(at: number): string {
+  // Mid-edit the answer is a moment away, so what was offered stays put instead of flickering.
+  if (program.source !== view.state.doc.toString()) return offering
+  const l = lineAt(program, program.source, at)
+  return offering = l ? `${folded(program.source, l) ? 'o' : ''}${named(program.source, l, sounds) ? 'n' : ''}` : ''
+}
+
+/** Replace the part of the code that is different, so the cursor and whatever is playing stay put. */
+function swap(code: string) {
+  const old = view.state.doc.toString()
+  let a = 0, z = 0
+  while (a < old.length && old[a] === code[a]) a++
+  while (z < Math.min(old.length, code.length) - a && old.at(-1 - z) === code.at(-1 - z)) z++
+  view.dispatch({ changes: { from: a, to: old.length - z, insert: code.slice(a, code.length - z) }, userEvent: 'input.tidy' })
+  compile(true)
+  tools()
 }
 
 /** bass(dice(7)) → bass[1..5…] */
@@ -204,6 +249,25 @@ function writeOut(at: number) {
     return
   }
   say('This dice isn’t directly inside a sound, so there’s nothing to write out.')
+}
+
+/** Listen to MIDI keyboards. They play whatever line is being jammed on. */
+async function useMidi() {
+  let access: MIDIAccess
+  try { access = await navigator.requestMIDIAccess() } catch { say('The browser didn’t allow MIDI. You can change that in its site settings.'); return }
+  const listen = () => {
+    for (const input of access.inputs.values()) input.onmidimessage = e => {
+      const [status = 0, note = 0, vel = 0] = e.data ?? [], what = status & 0xf0
+      if (!jam.active) return
+      if (what === 0x90 && vel) jam.pressNote(note, vel > 100); else if (what === 0x80 || what === 0x90) jam.release(`midi${note}`)
+    }
+  }
+  listen()
+  access.onstatechange = listen
+  midiOn = true
+  tools()
+  const names = [...access.inputs.values()].map(i => i.name).filter(Boolean)
+  say(names.length ? `Listening to ${names.join(', ')}.` : 'Ready. Plug a keyboard in and play.')
 }
 
 // ───────── bottom right: effects to hold ─────────
@@ -264,14 +328,15 @@ addEventListener('pointermove', e => { mouse.x = e.clientX / innerWidth; mouse.y
 const panel = $('#panel')
 let opened: HTMLElement | null = null, byKey = false
 function close() { if (panel.hidden) return; panel.hidden = true; opened?.setAttribute('aria-expanded', 'false'); if (byKey) opened?.focus(); opened = null }
-const PANELS: Record<string, () => (Node | string)[]> = { songs, words, sounds: soundsPanel, import: importPanel, save }
+const PANELS: Record<string, () => (Node | string)[]> = { songs, guide, sounds: soundsPanel, import: importPanel, save }
 for (const b of document.querySelectorAll<HTMLElement>('[data-panel]')) {
   b.setAttribute('aria-expanded', 'false')
   b.onclick = () => { const again = opened === b; close(); if (!again) show(b.dataset.panel!, b) }
 }
 function show(name: string, from: HTMLElement | null = document.querySelector(`[data-panel=${name}]`)) {
   panel.replaceChildren(h('button', { class: 'close', click: close }, 'Close'), ...PANELS[name]())
-  panel.classList.toggle('short', name !== 'words')
+  panel.classList.toggle('short', name !== 'guide')
+  panel.classList.toggle('guide', name === 'guide')
   panel.hidden = false
   panel.scrollTop = 0
   from?.setAttribute('aria-expanded', 'true')
@@ -281,33 +346,85 @@ function show(name: string, from: HTMLElement | null = document.querySelector(`[
 }
 
 function songs() {
-  return [h('h2', {}, 'Songs'), h('p', {}, 'Opening one replaces your code. Undo brings it back.'),
-    ...(kept().length ? [h('h3', {}, 'Yours, from before'), ...kept().map(code => h('button', { class: 'song', click: () => replace(code) }, h('b', {}, title(code)), ((n: number) => (n === 1 ? '1 line' : `${n} lines`))(code.trim().split('\n').length))), h('h3', {}, 'Ready made')] : []),
-    ...SONGS.map(s => h('button', { class: 'song', click: () => { replace(s.code); if (!transport.playing) play() } }, h('b', {}, s.name), s.about))]
+  const now = view.state.doc.toString(), size = (code: string) => { const n = code.trim().split('\n').length; return `${n === 1 ? '1 line' : `${n} lines`}${nameOf(code) ? `, ${title(code, false)}` : ''}` }
+  return [h('h2', {}, 'Songs'), h('p', {}, 'Opening one replaces your code. Undo brings it back, and yours is kept here.'),
+    h('button', { class: 'do', click: () => { keep(now); show('songs', opened); say(kept().includes(now) ? 'Kept. A short comment on the first line becomes its name.' : 'This one is already in the list below.') } }, 'Keep a copy'),
+    ...(kept().length ? [h('h3', {}, 'Yours'), ...kept().map(code => h('div', { class: 'mine' }, h('button', { class: 'song', click: () => replace(code) }, h('b', {}, title(code)), size(code)),
+      h('button', { class: 'drop-it', 'aria-label': `Delete ${title(code)}`, click: () => {
+        const before = store.get('kept')!
+        store.set('kept', JSON.stringify(kept().filter(c => c !== code)))
+        show('songs', opened)
+        say('Deleted.', 'Bring it back', () => { store.set('kept', before); if (opened?.dataset.panel === 'songs') show('songs', opened) })
+      } }, 'Delete')))] : []),
+    h('h3', {}, 'Ready made'),
+    ...SONGS.map(s => h('button', { class: 'song', click: () => { replace(s.code); if (!transport.playing) play() } }, h('b', {}, s.name), s.about)),
+    h('h3', {}, 'Smaller starts'), h('button', { class: 'song', click: () => { chapter = 'recipes'; show('guide') } }, h('b', {}, 'Recipes'), 'A few lines each: dub techno, boom bap, jungle, a waltz and more.')]
 }
 
-const STEP_HELP: [string, string][] = [
-  ['x X o', 'A hit, an accent, a ghost note. On keys and pads, x is the whole chord.'], ['.', 'A rest.'], ['1 to 9', 'Notes. 1 is the root, and 1 3 5 always belong to the chord.'], ["5' 5,", 'The same note an octave up or down.'], ['3b 4#', 'Flat and sharp.'], ['_', 'Hold the note before.'],
-  ['|', 'The next bar.'], ['% %3', 'The same bar again, or 3 more times.'], ['[13]', 'Two steps in the space of one.'], ['<135>', 'Take turns, one each bar.'], ['{135}', 'Pick one at random.'], ['1+3+5', 'Together.'], ['x*3 x/4', 'Three times as fast. Once every four bars.'], ['x? x?20%', 'Maybe.'], ['5!', 'Accent.'],
-  ['3of8', 'Spread 3 hits evenly over 8 steps.'], ['1-8', 'A run.'], ['c4 eb3', 'Exact notes, if you prefer. Without the number, c d e f g a b sit in the sound’s own octave.'], ['Am7 F', 'Chords. @ is whichever chord is playing.'],
-]
+// ───────── the guide ─────────
+
+/** Which part of the guide is open: a chapter, the list of them (""), or every word there is ("words"). */
+let chapter = ''
+/** The song that was here before the first example was opened. */
+let before: string | null = null
+
+/** Open an example and leave the guide where it is, so you can read on. */
+function tryIt(code: string) {
+  const mine = before ?? view.state.doc.toString()
+  const wide = innerWidth > 820, top = panel.scrollTop
+  replace(`${code.trim()}\n`, wide)
+  before = mine
+  if (!transport.playing) play()
+  if (wide) { show('guide', opened); panel.scrollTop = top } else say('The guide is one tap away.', 'Back to it', () => show('guide'))
+}
+
+/** `words` in backticks are code. */
+const prose = (text: string) => h('p', {}, ...text.split('`').map((x, i) => (i % 2 ? h('code', {}, x) : x)))
+/** Code in the same colours as the editor. */
+function sample(code: string) {
+  const box = h('code'), s = scan(code, sounds)
+  let at = 0
+  for (const t of s.tokens.toSorted((a, b) => a.from - b.from)) {
+    if (t.from < at) continue
+    box.append(code.slice(at, t.from), h('span', { class: t.cls.replace('tk-dice', 'tk-mod').replace('tk-scene', 'tk-own') }, code.slice(t.from, t.to)))
+    at = t.to
+  }
+  box.append(code.slice(at))
+  return h('pre', {}, box)
+}
+
+function guide(): (Node | string)[] {
+  const go = (id: string) => { chapter = id; show('guide', opened) }
+  const back = before === null || before === view.state.doc.toString() ? null : h('button', { class: 'back', click: () => { const mine = before!; before = null; replace(mine, true); go(chapter) } }, 'Put my song back')
+  const tabs = h('div', { class: 'tabs' }, h('button', { 'aria-pressed': String(chapter !== 'words'), click: () => go('') }, 'Guide'), h('button', { 'aria-pressed': String(chapter === 'words'), click: () => go('words') }, 'Every word'), back)
+  if (chapter === 'words') return [tabs, ...words()]
+  const i = GUIDE.findIndex(c => c.id === chapter), c = GUIDE[i]
+  if (!c) return [tabs, h('p', {}, 'Every example opens in the editor and starts playing. Your own song is kept, and one click puts it back.'),
+    ...GUIDE.map(c => h('button', { class: 'song', click: () => go(c.id) }, h('b', {}, c.title), c.about))]
+  const turn = (to: Chapter | undefined, word: string) => (to ? h('button', { class: 'song', click: () => go(to.id) }, word, h('b', {}, to.title)) : h('span'))
+  return [tabs, h('h2', {}, c.title), ...c.blocks.map(b => (typeof b === 'string' ? prose(b) : h('div', { class: 'example' }, sample(b.code), h('button', { class: 'do', click: () => tryIt(b.code) }, 'Open in the editor')))),
+    h('div', { class: 'turn' }, turn(GUIDE[i - 1], 'Before this'), turn(GUIDE[i + 1], 'Next'))]
+}
+
 const KEYS: [string, string][] = [
   ['Ctrl Enter', 'Play or stop.'], ['Esc', 'Leave the text, so plain keys work: Space plays or stops, Shift Space pauses, 1 to 8 are effects to hold.'],
   ['Shift click', 'On a step, make it loud. On a dot in the margin, solo that line.'], ['Drag', 'A number sideways, or a note up and down (off the bottom clears it). Across drum steps, it paints them.'], ['Alt ↑ ↓', 'Change the number or note under the cursor.'], ['Alt M, Alt S', 'Mute or solo the line you’re on.'], ['Ctrl /', 'Turn a line into a comment, or back.'],
 ]
 function words() {
   const list = h('div'), rows: { el: HTMLElement; text: string }[] = []
-  const section = (title: string, items: [string, string, string, (() => void)?][]) => {
-    const kids = items.map(([w, about, eg, run]) => {
-      const el = h(run ? 'button' : 'div', { class: run ? 'word can' : 'word', ...(run ? { click: run } : {}) }, h('code', {}, w), h('span', {}, about.replace(/`/g, ''), eg ? h('span', {}, h('code', {}, eg)) : null))
+  let q = ''
+  const section = (title: string, items: [string, string, string, string?][], hear?: (k: string) => void) => {
+    const kids = items.map(([w, about, eg, code]) => {
+      const el = h(code ? 'button' : 'div', { class: code ? 'word can' : 'word', ...(code ? { click: () => { tryIt(whole(w, code)); const again = panel.querySelector<HTMLInputElement>('input'); if (again && q) { again.value = q; again.dispatchEvent(new Event('input')) } } } : {}) }, h('code', {}, w), h('span', {}, about.replace(/`/g, ''), eg ? h('span', {}, h('code', {}, eg)) : null))
+      if (hear) { const b = h('div', { class: 'word' }, h('button', { title: 'Hear it', click: () => hear(w) }, h('code', {}, w)), h('span', {}, about.replace(/`/g, ''), ' ', h('button', { class: 'link', click: () => tryIt(whole(w, code!)) }, 'Try it'))); rows.push({ el: b, text: `${w} ${about}`.toLowerCase() }); return b }
       rows.push({ el, text: `${w} ${about} ${eg}`.toLowerCase() })
       return el
     })
     list.append(h('section', {}, h('h3', {}, title), ...kids))
   }
-  const from = (g: Record<string, { about: string; eg: string }>, keys = Object.keys(g)): [string, string, string][] => keys.map(k => [k, g[k].about, g[k].eg])
-  section('Inside [ ], one character is one step', STEP_HELP.map(([a, b]) => [a, b, '']))
-  section('Sounds (click to hear)', Object.entries(sounds).map(([k, s]) => [k, s.about, '', () => { transport.open(); preview(k) }]))
+  const from = (g: Record<string, { about: string; eg: string }>, keys = Object.keys(g)): [string, string, string, string][] => keys.map(k => [k, g[k].about, g[k].eg, TRY[k]])
+  section('Inside [ ], one character is one step', STEP_HELP.map(([a, b, c]) => [a, b, '', c]))
+  section('Sounds (click a name to hear it)', Object.entries(sounds).map(([k, s]) => [k, s.about, '', trySound(k, s)]), k => { transport.open(); preview(k) })
   const groups: [string, string][] = [['tone', 'Change the tone'], ['space', 'Loudness and space'], ['time', 'Change the timing'], ['pitch', 'Change the notes'], ['chance', 'Leave it to chance'], ['see', 'See it'], ['track', 'Tracks']]
   for (const [g, title] of groups) section(title, from(MODS, Object.keys(MODS).filter(k => MODS[k].group === g)))
   section('Settings', from(SETTINGS))
@@ -316,11 +433,11 @@ function words() {
   section('Structure', from(KEYWORDS))
   section('Keys', KEYS.map(([a, b]) => [a, b, '']))
   const find = h('input', { type: 'text', placeholder: 'Find a word', 'aria-label': 'Find a word', input: () => {
-    const q = (find as HTMLInputElement).value.trim().toLowerCase()
+    q = (find as HTMLInputElement).value.trim().toLowerCase()
     for (const r of rows) r.el.hidden = !!q && !r.text.includes(q)
     for (const s of list.children) (s as HTMLElement).hidden = ![...s.querySelectorAll<HTMLElement>('.word')].some(w => !w.hidden)
   } })
-  return [h('h2', {}, 'Every word there is'), h('p', {}, 'Your program runs once per bar, from top to bottom. Every sound it reaches gets played. There are no strings, and semicolons are optional.'), find, list]
+  return [h('h2', {}, 'Every word there is'), h('p', {}, 'Click one to try it in the editor.'), find, list]
 }
 
 function importPanel() {
@@ -342,6 +459,14 @@ function importPanel() {
   return [h('h2', {}, 'Import from Strudel'), h('p', {}, 'Paste a Strudel program to get it in this language. It replaces your code, and anything without an equivalent is listed. If it links to samples, the ones it plays are downloaded.'), box, button, out]
 }
 
+/** Download something, named after the song. */
+function file(blob: Blob, end: string) {
+  const name = nameOf(view.state.doc.toString())?.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') || 'stru'
+  const a = h('a', { href: URL.createObjectURL(blob), download: `${name}.${end}` }) as HTMLAnchorElement
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000)
+}
+
 function save() {
   const bars = h('input', { type: 'number', min: '1', max: '256', value: String(program.songBars), id: 'bars', change: () => { bars.value = String(length()) } }) as HTMLInputElement
   const length = () => Math.min(256, Math.max(1, Math.round(Number(bars.value)) || 16))
@@ -354,16 +479,19 @@ function save() {
     b.disabled = true
     try {
       const audio = await render(program, n, samples, 44100, p => { b.textContent = `Rendering, ${Math.round(p * 100)}%` })
-      const a = h('a', { href: URL.createObjectURL(wav(audio)), download: 'stru.wav' }) as HTMLAnchorElement
-      a.click()
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000)
-      say('Saved stru.wav')
+      file(wav(audio), 'wav')
+      say('Saved the audio.')
     } catch (e) { say(`Couldn’t render: ${(e as Error).message}`) }
     b.disabled = false
     b.textContent = 'Save WAV'
   } }, 'Save WAV')
+  const notes = h('button', { class: 'do', click: () => {
+    const { data, left } = midiFile(program, length())
+    file(new Blob([data], { type: 'audio/midi' }), 'mid')
+    say(left.length ? `Saved. These are recordings, so they have no notes to put in it: ${left.join(', ')}.` : 'Saved the notes.')
+  } }, 'Save MIDI')
   return [h('h2', {}, 'Share'), h('p', {}, 'The link holds the code itself, so nothing is uploaded. Your own recorded sounds don’t travel with it.'), link,
-    h('h3', {}, 'Save as audio'), h('label', { for: 'bars' }, 'Bars '), bars, h('div', {}, go)]
+    h('h3', {}, 'Save it'), h('p', {}, 'WAV is the finished sound. MIDI is the notes, for another music program; effects stay behind.'), h('label', { for: 'bars' }, 'Bars '), bars, h('div', {}, go, notes)]
 }
 
 // ───────── your own sounds ─────────
@@ -583,7 +711,7 @@ async function toLink() {
 }
 async function fromLink(): Promise<{ code: string; wants: Want[] } | null> {
   const code = location.hash.slice(1)
-  if (code.length < 8) return null
+  if (code.length < 8 || code.startsWith('guide')) return null
   try {
     const raw = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
     history.replaceState(null, '', location.pathname + location.search)
@@ -617,5 +745,14 @@ if (linked && mine && linked !== mine && !SONGS.some(s => s.code === mine)) {
   say('You opened somebody’s song. Yours is in Songs.', 'Back to mine', () => replace(mine))
 }
 tools()
+/** #guide and #guide/chords open that part of the guide. */
+function hash() {
+  const m = /^#guide(?:\/(\w+))?$/.exec(location.hash)
+  if (!m) return
+  chapter = m[1] ?? ''
+  show('guide')
+}
+hash()
+addEventListener('hashchange', hash)
 void restore().then(() => { if (link?.wants.length) return bring(link.wants) })
 if (import.meta.env.DEV) Object.assign(window, { stru: { view, transport, jam, compile, get program() { return program }, get tested() { return tested } } })

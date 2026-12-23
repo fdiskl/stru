@@ -1,6 +1,7 @@
 // Jam: play the letter keys in time and the steps write themselves.
 import type { EditorView } from '@codemirror/view'
 import type { Transport } from '../audio/transport.ts'
+import { degreeToMidi } from '../lang/theory.ts'
 import { SOUNDS } from '../lang/words.ts'
 import { scanOf } from './editor.ts'
 import type { Literal } from './scan.ts'
@@ -66,7 +67,9 @@ export class Jam {
   /** The steps on a 16 grid, or null if they can't go on one. */
   private read(l: Literal): string[][] | null {
     const out: string[][] = [[]]
+    let stacking = false
     for (const c of l.cells) {
+      if (c.ch === '+' || stacking) { const b = out.at(-1)!; if (!b.length) return null; b[b.length - 1] += c.ch; stacking = !stacking; continue }
       if (c.kind === 'other') return null
       if (c.kind === 'bar') out.push([]); else out.at(-1)!.push(c.ch)
     }
@@ -97,14 +100,30 @@ export class Jam {
 
   press(key: string, shift = false): boolean {
     const sym = this.symbol(key, shift)
-    if (!sym) return false
+    return sym ? this.put(key, sym) : false
+  }
+
+  /** A key on a MIDI keyboard: the number that plays that note over the chord that's sounding. */
+  pressNote(midi: number, loud: boolean): boolean {
+    if (!this.tuned) return this.put(`midi${midi}`, loud ? 'X' : 'x')
+    const { transport } = this, t = Math.round(transport.position() * STEPS) / STEPS, bar = transport.program.bar(Math.floor(t)), centre = transport.program.sounds[this.name]?.centre ?? 60
+    const x = t - Math.floor(t), chord = (bar.chords.findLast(c => c.t - Math.floor(t) <= x + 1e-6) ?? bar.chords[0])?.chord ?? null
+    for (const acc of [0, -1, 1]) for (const oct of [0, 1, -1, 2, -2, 3, -3]) for (let n = 1; n <= 7; n++) {
+      if (degreeToMidi(n, acc, oct, bar.key, chord, centre) === midi) return this.put(`midi${midi}`, `${n}${acc < 0 ? 'b' : acc > 0 ? '#' : ''}${(oct > 0 ? "'" : ',').repeat(Math.abs(oct))}`)
+    }
+    return false
+  }
+
+  private put(key: string, sym: string): boolean {
     if (this.down.has(key)) return true
     const { transport } = this, pos = transport.position(), at = Math.round(pos * STEPS)
     const bar = Math.floor(at / STEPS), step = ((at % STEPS) + STEPS) % STEPS
     // Inside a scene, bars count from the scene's start.
     const { scene, local } = transport.program.where(bar), inside = scene && this.from >= scene.src[0] && this.from <= scene.src[1]
     const idx = (inside ? local : bar) % this.grid.length
-    this.grid[idx][step] = sym
+    // Keys held down together make a chord.
+    const stack = this.tuned && [...this.down.values()].some(d => d.idx === idx && d.step === step) ? `${this.grid[idx][step]}+` : ''
+    this.grid[idx][step] = stack + sym
     this.fresh = [...this.fresh.filter(f => f.t > pos - 0.1), { t: at / STEPS }]
     this.write()
     this.down.set(key, { bar, step, idx })

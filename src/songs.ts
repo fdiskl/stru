@@ -253,4 +253,122 @@ if bar % 8 >= 4 {
 }
 `,
   },
+  {
+    name: 'Scissors',
+    about: 'Jungle. One break, chopped and shuffled. Click the word shuffle.',
+    code: `tempo  = 166
+chords = [Em9 | % | Cmaj7 | Am9]
+
+// Every number is another way to put the pieces back together.
+break[x].chop(16).shuffle(11).every(4, ratchet(1, 1, 2, 4))
+break[1.......5.......].lowpass(700).vol(0.7)
+hat[..x...x...x...x.].vol(0.35).human(0.4)
+
+sub[1_____1.5,_..7,... | 1_________3_5___].drive(0.35).glide(0.05).duck(0.4)
+
+pad[x_______________].lowpass(500~2600 over 8).reverb(0.7).vol(0.7)
+
+rhodes = keys[..x..x....x..... | ....x..x........].echo(0.45).reverb(0.4).vol(0.7)
+rhodes
+
+if bar % 8 >= 4 {
+  bell[5...3...8..7..5.].shuffle(4).echo(0.6).reverb(0.6).vol(0.4)
+}
+if bar % 8 == 0 { crash[x].vol(0.4).echo(0.3) }
+if bar % 8 == 7 { mix.highpass(40..900) }
+`,
+  },
+  {
+    name: 'Paper boats',
+    about: 'A slow waltz, three beats to the bar.',
+    code: `tempo  = 132
+beats  = 3
+chords = [Am9 | Dm9 | G13 | Cmaj9 | Fmaj7 | Bm7b5 | E7 | Am9]
+
+fn oompah() {
+  bass[1_____ | 1___5,_]
+  guitar[..x.x.].strum(0.02).length(0.8).vol(0.6)
+}
+
+// Eight bars of tune, and a second voice the next time round.
+tune = [5___3_ | 4_____ | 6___5_ | 3___1_ | 5___8_ | 7___5_ | 3_2_3_ | 1_____]
+
+scene alone(8) {
+  piano(tune).reverb(0.5).human(0.3)
+  strings[x_____].vol(0.3).attack(0.6).reverb(0.6)
+}
+
+scene together(16) {
+  oompah()
+  shaker[x.o.o.].vol(0.35).human(0.4)
+  piano(tune).reverb(0.4).human(0.3)
+  if bar >= 8 {
+    strings(tune).harmony(3).attack(0.15).vol(0.55).reverb(0.5)
+    bell[1.3.5.].oct(1).chance(0.6).echo(0.3).vol(0.3)
+  }
+}
+
+scene away(8) {
+  marimba(tune).oct(-1).echo(0.4).reverb(0.4)
+  choir[x_____].vowel(turn(o, a)).vol(0.4).reverb(0.8)
+  bass[1_____]
+}
+`,
+  },
+  {
+    name: 'Long corridor',
+    about: 'Dub techno. One chord, a lot of echo, and your mouse on the filter.',
+    code: `tempo = 119
+key   = C minor
+
+kick[x...x...x...x...].lowpass(3000)
+hat[..x...x...x...x.].vol(0.35).echo(0.15)
+rim[.......x..x.....].vol(0.4).echo(0.6).pan(-0.6~0.6 over 5)
+
+// Move the pointer from side to side.
+stab[...Cm9...... | ...Cm9..Bb6... ...]
+  .grid(16)
+  .lowpass(300 + mouse.x * 2600)
+  .res(0.3)
+  .echo(0.75)
+  .echotime(3/16)
+  .feedback(0.75)
+  .reverb(0.6)
+
+sub[1.....1...1..... | 1.....1...3.7,...].vol(0.9)
+noise[x_______________].highpass(3000~7000 over 6).vol(0.05).pan(-1~1 over 3)
+
+if bar % 16 >= 8 { ride[..x...x...x...x.].vol(0.3) }
+if bar % 16 >= 12 { clap[....x.......x...].vol(0.4).echo(0.4).reverb(0.4) }
+`,
+  },
+  {
+    name: 'Hands on',
+    about: 'A set to play yourself: switches, sliders and drawings.',
+    code: `// Flip the switches and drag the sliders while it plays.
+tempo  = 126
+chords = [Fm9 | % | Dbmaj7 | Eb6]
+
+energy = slider(0.4, 0, 1)
+
+if toggle(true)  { kick[x...x...x...x...].drive(0.2) }
+if toggle(true)  { hat[xxxxxxxxxxxxxxxx].vol(0.25 + energy * 0.4).swing(0.12) }
+if toggle(false) { clap[....x.......x...].reverb(0.2) snare[..............x.].vol(energy) }
+
+// The drawing under the bass is what you hear, low notes to high.
+if toggle(true) {
+  bass[1..1'..1.5,..1.7,..].lowpass(200 + energy * 4000).drive(energy * 0.6).duck(0.6).spectrum
+}
+if toggle(false) {
+  saw[x..x..x...x..x..].lowpass(slider(1800, 200, 9000)).duck(0.8).reverb(0.3)
+}
+
+pluck[1.3.5.8.7.5.3.2.]
+  .chance(0.3 + energy * 0.7)
+  .echo(slider(0.4, 0, 0.9))
+  .notes
+
+if energy > 0.8 and bar % 4 == 3 { snare[x*4 x*4 x*8 x*8].vol(0.2..0.8) }
+`,
+  },
 ]

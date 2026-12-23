@@ -26,6 +26,7 @@ pnpm install
 pnpm dev      # opens on localhost
 pnpm build    # one self-contained file: dist/index.html
 pnpm test
+pnpm run docs # writes docs/ from src/guide.ts
 ```
 
 ## How the language works
@@ -70,18 +71,19 @@ scene intro(8) { pad[x___].lowpass(300..3k over 8) }
 scene drop(16) { kick[x...x...x...x...] }
 ```
 
-*Words* in the app lists every word, with an example for each.
+**Guide** in the app explains all of this in 15 short chapters. Every example opens in the editor with one click, and so does one for each word in the language. To read it here: [the guide](docs/guide.md) and [every word](docs/words.md).
 
 ## The page
 
 - Steps are buttons, numbers drag, notes drag up and down, and `slider(v, lo, hi)` and `toggle(true)` draw real controls in the code. All of it edits the text, so undo always works.
 - **Tidy up** says what your song repeats only once, with loops, named patterns, shared effects and functions. A change is kept only if the song still plays the same notes, and your comments stay.
-- `.shuffle` puts hits, notes or `.chop(8)` pieces in a new order every bar. `.shuffle(3)` picks one order and keeps it.
+- **Write it out**, at the bottom left, does the opposite for the line you're on: every step in full, ready to change. **Turn into numbers** swaps note names for numbers in the key.
+- `.shuffle` puts hits, notes or `.chop(8)` pieces in a new order every bar. `.shuffle(3)` picks one order and keeps it. Click the word for another.
 - The colour is the harmony: one hue per step round the circle of fifths. Notes come in from the right and land on the line that plays them.
 - `.scope`, `.spectrum` and `.notes` draw under a line.
-- **Jam** records what you play on the letter keys as steps.
+- **Jam** records what you play as steps, on the letter keys or a MIDI keyboard.
 - Hold `1` to `8` (outside the text) for stutter, tape stop and other effects.
-- **Sounds** takes your own audio files or a microphone recording. **Share** gives a link with the song inside it, or a WAV.
+- **Sounds** takes your own audio files or a microphone recording. **Share** gives a link with the song inside it, a WAV, or a MIDI file.
 
 ## Coming from Strudel
 
@@ -101,7 +103,7 @@ What repeats is said once: a riff that moves becomes `.up(turn(0, 5, 7, 0) over 
 
 ## In the code
 
-`src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio: the built-in sounds are all synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, `src/hear.ts` is the part of it that knows what Strudel code plays, and `src/samples.ts` finds the samples a song links to.
+`src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio: the built-in sounds are all synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, `src/hear.ts` is the part of it that knows what Strudel code plays, and `src/samples.ts` finds the samples a song links to. `src/tidy.ts` shortens a song and `src/unfold.ts` writes a line out; both check that the notes stay the same. `src/guide.ts` is the guide and all its examples.
 
 ---
 

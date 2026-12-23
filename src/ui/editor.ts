@@ -124,7 +124,7 @@ function decorate(state: EditorState, scene: { now: string; next: string }): Dec
       if (name === scene.now) cls += ' now'
       if (name === scene.next) cls += ' next'
     }
-    mark(t.from, t.to, cls, cls.startsWith('tk-scene') ? { title: 'Launch this scene' } : cls === 'tk-dice' ? { title: 'Roll again' } : undefined)
+    mark(t.from, t.to, cls, cls.startsWith('tk-scene') ? { title: 'Launch this scene' } : cls === 'tk-dice' ? { title: state.sliceDoc(t.from, t.to) === 'dice' ? 'Roll again' : 'Try another order' } : undefined)
   }
   const cursor = state.selection.main.head
   for (const l of s.literals) {
@@ -358,6 +358,12 @@ function nudge(text: string, steps: number, fine = false): string {
   return `${Number(Math.max(0, next).toFixed(Math.max(places, places ? 1 : 0)))}${k ? 'k' : ''}`
 }
 
+export function reroll(view: EditorView, d: Scan['dice'][number]) {
+  if (!d.seed) return
+  const n = String(1 + Math.floor(Math.random() * 999))
+  view.dispatch({ changes: { from: d.seed[0], to: d.seed[1], insert: d.what === 'bare' ? `(${n})` : n }, userEvent: 'input.roll' })
+}
+
 const hands = ViewPlugin.define(() => ({}), {
   eventHandlers: {
     mousedown(e, view) {
@@ -373,7 +379,7 @@ const hands = ViewPlugin.define(() => ({}), {
 
       if (el.closest('.tk-dice')) {
         const d = s.dice.find(d => pos >= d.from && pos <= d.to)
-        if (d?.seed) { e.preventDefault(); view.dispatch({ changes: { from: d.seed[0], to: d.seed[1], insert: String(1 + Math.floor(Math.random() * 999)) }, userEvent: 'input.roll' }) }
+        if (d) { e.preventDefault(); reroll(view, d) }
         return
       }
       if (el.closest('.tk-scene')) {

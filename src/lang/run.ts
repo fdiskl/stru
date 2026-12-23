@@ -31,7 +31,7 @@ export type Note = {
   lit: number
 }
 /** One place in the code that makes a sound. */
-export type Track = { id: string; sound: string; src: Src; muted: boolean; mute: boolean; solo: boolean; uses: Set<string> }
+export type Track = { id: string; sound: string; src: Src; muted: boolean; mute: boolean; solo: boolean; uses: Set<string>; /** What it plays before swing, chords and effects, and which of the pattern's bars this is. */ pat: Pat | null; at: number; moves: { word: string; vals: Arg[] }[] }
 export type Bar = {
   notes: Note[]
   tracks: Track[]
@@ -949,7 +949,7 @@ export class Program {
     layers.forEach((l, i) => {
       const quiet = l.mute || (solo && !l.solo)
       const lb = i < outer ? c : local, shift = c - lb
-      tracks.push({ id: l.id, sound: l.sound, src: l.src, muted: quiet, mute: l.mute, solo: l.solo, uses: new Set(l.params.map(p => p.word)) })
+      tracks.push({ id: l.id, sound: l.sound, src: l.src, muted: quiet, mute: l.mute, solo: l.solo, uses: new Set(l.params.map(p => p.word)), pat: l.pat, at: lb, moves: l.params.filter(p => p.word === 'up' || p.word === 'oct') })
       if (quiet) return
       let made: Note[] = []
       try { refill(); made = realize(l, this.sounds[l.sound], { grid, key, chordAt, swing: scalar('swing'), kit: (get('kit') as { w: string }).w, beats, bar: lb }); if (made.length > 1024) { made = []; throw new TooMuch() } } catch (e) {
