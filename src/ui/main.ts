@@ -9,7 +9,8 @@ import { dice } from '../lang/dice.ts'
 import { mouse, Program } from '../lang/run.ts'
 import { FUNCS, KEYWORDS, MODS, SETTINGS, SOUNDS, VALUES, type Sound } from '../lang/words.ts'
 import { SONGS } from '../songs.ts'
-import { fromStrudel, looksLikeStrudel } from '../strudel.ts'
+import { openPacks, type Want } from '../samples.ts'
+import { fromStrudel, looksLikeStrudel, type Imported } from '../strudel.ts'
 import { surprise } from '../surprise.ts'
 import { createEditor, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
 import { Jam, JAM_KEYS } from './jam.ts'
@@ -35,7 +36,7 @@ const store = {
 // ───────── program and playback ─────────
 
 const own: Record<string, Sound> = {}
-const { samples } = Engine
+const { samples } = Engine, metas = new Map<string, Meta>()
 let sounds: Record<string, Sound> = { ...SOUNDS }
 let program = new Program('')
 const transport = new Transport(program)
@@ -306,9 +307,13 @@ function words() {
 
 function importPanel() {
   const box = h('textarea', { placeholder: '$: s("bd*4, [~ cp]*2, hh*8")\n$: note("<c2 eb2 f2 g2>*4").s("sawtooth").lpf(600)', 'aria-label': 'Strudel code', spellcheck: 'false' }) as HTMLTextAreaElement
-  const out = h('div')
-  const go = () => {
-    const r = fromStrudel(box.value)
+  const out = h('div'), button = h('button', { class: 'do', click: () => void go() }, 'Convert')
+  const go = async () => {
+    button.setAttribute('disabled', '')
+    const r = await convert(box.value, t => out.replaceChildren(h('p', { role: 'status' }, t)))
+    button.removeAttribute('disabled')
+    // Closed while it was loading: they've moved on, so leave their code alone.
+    if (!box.isConnected) return
     if (!r.code) { out.replaceChildren(h('p', {}, box.value.trim() ? 'I couldn’t find anything that plays in there. Paste the whole Strudel program, including the $: lines.' : 'Paste some Strudel code first.')); return }
     const { notes } = r
     replace(r.code)
@@ -316,7 +321,7 @@ function importPanel() {
     show('import')
     panel.append(h('h3', {}, 'Converted, except for'), h('ul', {}, ...notes.map(n => h('li', {}, n))), h('p', {}, 'The rest is in the editor. Undo brings your old code back.'))
   }
-  return [h('h2', {}, 'Import from Strudel'), h('p', {}, 'Paste a Strudel program to get it in this language. It replaces your code, and anything without an equivalent is listed.'), box, h('button', { class: 'do', click: go }, 'Convert'), out]
+  return [h('h2', {}, 'Import from Strudel'), h('p', {}, 'Paste a Strudel program to get it in this language. It replaces your code, and anything without an equivalent is listed. If it links to samples, the ones it plays are downloaded.'), box, button, out]
 }
 
 function save() {
@@ -346,7 +351,7 @@ function save() {
 // ───────── your own sounds ─────────
 
 function soundsPanel() {
-  const list = Object.keys(own)
+  const fromSongs = Object.keys(own).filter(n => metas.get(n)?.url), list = Object.keys(own).filter(n => !metas.get(n)?.url)
   const file = h('input', { type: 'file', accept: 'audio/*', multiple: true, hidden: true, change: () => void addFiles([...((file as HTMLInputElement).files ?? [])]) })
   let recorder: MediaRecorder | null = null
   const rec = h('button', { class: 'do', click: async () => {
@@ -362,6 +367,7 @@ function soundsPanel() {
   } }, 'Record')
   return [h('h2', {}, 'Your sounds'), h('p', {}, 'Drop audio files anywhere on the page. A short one becomes a hit you can tune with numbers. A long one is cut into 8 slices, played with 1 to 8.'),
     h('button', { class: 'do', click: () => file.click() }, 'Choose files'), rec, file,
+    ...(fromSongs.length ? [h('h3', {}, 'From Strudel songs'), h('p', {}, `${fromSongs.length} ${fromSongs.length === 1 ? 'sample' : 'samples'}: ${fromSongs.join(', ')}. Songs that use them need them.`), h('button', { class: 'do', click: () => void tidyUp(fromSongs) }, 'Delete the ones this song doesn’t use')] : []),
     ...(list.length ? [h('h3', {}, 'On this computer'), ...list.map(k => h('div', { class: 'word' }, h('code', {}, k), h('span', {}, h('button', { click: () => { transport.open(); preview(k) } }, 'Hear it'), '  ', h('button', { click: () => { void forget(k) } }, 'Delete'))))] : [])]
 }
 
@@ -373,10 +379,13 @@ const freeName = (base: string) => {
   for (let i = 2; sounds[n] || MODS[n] || FUNCS[n] || KEYWORDS[n] || VALUES[n] || SETTINGS[n]; i++) n = `${name}${i}`
   return n
 }
-function register(name: string, buffer: AudioBuffer) {
-  const long = buffer.duration > 1.6
-  samples.set(name, { buffer, root: 60 })
-  own[name] = { kind: long ? 'slice' : 'drum', centre: 60, about: long ? 'Your recording, in 8 slices.' : 'Your sound.' }
+/** What is kept about a sound besides the audio. Sounds you add yourself have none of it. */
+type Meta = Partial<Omit<Want, 'name'>>
+function register(name: string, buffer: AudioBuffer, meta: Meta = {}) {
+  const kind = meta.kind ?? (buffer.duration > 1.6 ? 'slice' : 'drum')
+  samples.set(name, { buffer, root: meta.root ?? 60, bars: meta.bars })
+  own[name] = { kind, centre: kind === 'poly' ? 48 : 60, about: meta.url ? 'A sample from a Strudel song.' : kind === 'slice' ? 'Your recording, in 8 slices.' : 'Your sound.' }
+  metas.set(name, meta)
   sounds = { ...SOUNDS, ...own }
 }
 async function addSound(name: string, data: ArrayBuffer, insert: boolean) {
@@ -384,7 +393,7 @@ async function addSound(name: string, data: ArrayBuffer, insert: boolean) {
   let buffer: AudioBuffer
   try { buffer = await ctx.decodeAudioData(data) } catch { say('That file isn’t audio this browser can read. Try WAV or MP3.'); return }
   register(name, trim(buffer))
-  void db('readwrite', s => s.put(copy, name))
+  void db('readwrite', s => s.put({ data: copy }, name))
   if (insert) {
     const end = view.state.doc.length, gap = view.state.sliceDoc(end - 1) === '\n' ? '' : '\n'
     view.dispatch({ changes: { from: end, insert: `${gap}${name}[${own[name].kind === 'slice' ? '1.2.3.4.5.6.7.8.' : 'x.....x...x.....'}]\n` }, scrollIntoView: true, selection: { anchor: end + gap.length + name.length + 1 } })
@@ -405,13 +414,21 @@ function trim(b: AudioBuffer): AudioBuffer {
   return out
 }
 async function forget(name: string) {
-  const data = await db('readonly', s => s.get(name)) as ArrayBuffer | null, buffer = samples.get(name)?.buffer
+  const data = await db('readonly', s => s.get(name)) as Kept | ArrayBuffer | null, buffer = samples.get(name)?.buffer, meta = metas.get(name)
   delete own[name]; samples.delete(name)
   sounds = { ...SOUNDS, ...own }
   await db('readwrite', s => s.delete(name))
   compile(true)
   show('sounds', opened)
-  if (data && buffer) say(`Deleted “${name}”.`, 'Bring it back', () => { register(name, buffer); void db('readwrite', s => s.put(data, name)); compile(true); if (opened?.dataset.panel === 'sounds') show('sounds', opened) })
+  if (data && buffer) say(`Deleted “${name}”.`, 'Bring it back', () => { register(name, buffer, meta); void db('readwrite', s => s.put(data, name)); compile(true); if (opened?.dataset.panel === 'sounds') show('sounds', opened) })
+}
+async function tidyUp(names: string[]) {
+  const used = new Set(program.tracks.map(t => t.sound)), code = view.state.doc.toString(), gone = names.filter(n => !used.has(n) && !new RegExp(`\\b${n}\\b`).test(code))
+  for (const n of gone) { delete own[n]; samples.delete(n); await db('readwrite', s => s.delete(n)) }
+  sounds = { ...SOUNDS, ...own }
+  compile(true)
+  show('sounds', opened)
+  say(gone.length ? `Deleted ${gone.length}. Importing the song again brings its samples back.` : 'This song uses all of them.')
 }
 function db<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>): Promise<T | null> {
   return new Promise(done => {
@@ -423,13 +440,16 @@ function db<T>(mode: IDBTransactionMode, f: (s: IDBObjectStore) => IDBRequest<T>
     } catch { done(null) }
   })
 }
+type Kept = { data: ArrayBuffer; meta?: Meta }
 async function restore() {
   const names = (await db('readonly', s => s.getAllKeys())) as string[] | null
   if (!names?.length) return
   const ctx = new OfflineAudioContext(1, 1, 44100)
   for (const n of names) {
-    const data = await db('readonly', s => s.get(n)) as ArrayBuffer | null
-    if (data) try { register(n, trim(await ctx.decodeAudioData(data))) } catch { /* no longer readable */ }
+    const got = await db('readonly', s => s.get(n)) as Kept | ArrayBuffer | null
+    // Sounds saved before there was anything else to remember are bare audio.
+    const { data, meta }: Kept = got instanceof ArrayBuffer ? { data: got } : got ?? { data: new ArrayBuffer(0) }
+    if (data.byteLength) try { const b = await ctx.decodeAudioData(data); register(n, meta ? b : trim(b), meta) } catch { /* no longer readable */ }
   }
   compile(true)
 }
@@ -441,8 +461,61 @@ addEventListener('drop', e => { document.body.classList.remove('drop'); if (e.da
 // Pasting Strudel straight into the editor offers to translate it.
 addEventListener('paste', e => {
   const text = e.clipboardData?.getData('text') ?? ''
-  if ((e.target as HTMLElement).closest?.('.cm-editor') && looksLikeStrudel(text)) say('That looks like Strudel.', 'Convert it', () => { const r = fromStrudel(text); if (r.code) { replace(r.code); say(r.notes.length ? `Converted, without: ${r.notes.slice(0, 4).join(', ')}` : 'Converted.') } })
+  if ((e.target as HTMLElement).closest?.('.cm-editor') && looksLikeStrudel(text)) say('That looks like Strudel.', 'Convert it', () => void (async () => {
+    const before = view.state.doc, r = await convert(text, say)
+    if (!r.code) { say('I couldn’t find anything that plays in there.'); return }
+    if (before !== view.state.doc) { say('You kept writing, so nothing was replaced. Import will convert it.'); return }
+    replace(r.code)
+    say(r.notes.length ? `Converted, without: ${r.notes.slice(0, 4).join(', ')}` : 'Converted.')
+  })())
 }, true)
+
+/** Strudel → stru, fetching whatever recordings it links to and really plays. */
+async function convert(text: string, tell: (s: string) => void): Promise<Imported> {
+  const first = fromStrudel(text)
+  if (!first.sources.length) return first
+  tell('Finding the samples…')
+  const fetched = async (url: string) => { const r = await fetch(url, { signal: AbortSignal.timeout(20_000) }); if (!r.ok) throw new Error(url); return r }
+  const { bank, lost } = await openPacks(first.sources, async url => (await fetched(url)).json())
+  const files = new Map<string, { data: ArrayBuffer; buffer: AudioBuffer } | null>(), names = new Map<string, string>()
+  const same = (a: Meta, b: Meta) => a.url === b.url && a.kind === b.kind && a.root === b.root && a.bars === b.bars
+  const idOf = new Map<string, string>()
+  const name = (id: string, want: Omit<Want, 'name'>) => {
+    idOf.set(want.url, id)
+    const key = JSON.stringify(want), had = names.get(key) ?? Object.keys(own).find(n => same(metas.get(n) ?? {}, want))
+    if (had) return had
+    const base = id.replace(/:0$/, ''), taken = new Set(names.values())
+    let n = freeName(base)
+    for (let i = 2; taken.has(n); i++) n = freeName(`${base.slice(0, 15)}_${i}`)
+    names.set(key, n)
+    return n
+  }
+  const missing: string[] = [], ctx = new OfflineAudioContext(1, 1, 44100)
+  let settled = false
+  // A sample that won't load is taken out of the bank, and the nearest built-in sound steps in.
+  for (;;) {
+    const r = fromStrudel(text, { bank, name }), urls = [...new Set(r.wants.map(w => w.url))].filter(u => !files.has(u))
+    let done = 0
+    await Promise.all(Array.from({ length: 6 }, async () => {
+      for (let u = urls.shift(); u; u = urls.shift()) {
+        try { const data = await (await fetched(u)).arrayBuffer(); files.set(u, { data, buffer: await ctx.decodeAudioData(data.slice(0)) }) } catch { files.set(u, null) }
+        tell(`Getting the samples, ${++done} so far…`)
+      }
+    }))
+    const bad = r.wants.filter(w => !files.get(w.url))
+    if (!bad.length) {
+      // Once more, so what is really used gets first pick of the names.
+      if (!settled) { settled = true; names.clear(); for (const { name: _, ...want } of r.wants) name(idOf.get(want.url) ?? 'sample', want); continue }
+      for (const { name, ...meta } of r.wants) {
+        const { data, buffer } = files.get(meta.url)!
+        if (!own[name]) void db('readwrite', s => s.put({ data, meta }, name))
+        register(name, buffer, meta)
+      }
+      return { ...r, notes: [...lost.map(l => `the samples at ${l} (couldn’t be read)`), ...missing.map(m => `the sample “${m}” (couldn’t be loaded)`), ...r.notes] }
+    }
+    for (const w of bad) for (const [k, v] of bank) if ((Array.isArray(v) ? v : Object.values(v).flat()).includes(w.url)) { bank.delete(k); missing.push(k) }
+  }
+}
 
 // ───────── links, lights, messages ─────────
 

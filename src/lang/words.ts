@@ -75,6 +75,7 @@ export const MODS: Record<string, Mod> = {
   crush: { group: 'tone', about: 'Reduce to this many bits. 4 is crunchy.', eg: '.crush(4)', def: 5, range: [1, 12] },
   chorus: { group: 'tone', about: 'Widen and shimmer, 0 to 1.', eg: '.chorus(0.5)', def: 0.5, range: [0, 1] },
   attack: { group: 'tone', about: 'Fade-in time in seconds.', eg: '.attack(0.2)', def: 0.1, range: [0, 4] },
+  decay: { group: 'tone', about: 'Die away over this many seconds from the start, however long the note is. Short is plucky.', eg: '.decay(0.15)', def: 0.2, range: [0.01, 6] },
   release: { group: 'tone', about: 'Fade-out time in seconds.', eg: '.release(1)', def: 0.6, range: [0.01, 6] },
   length: { group: 'tone', about: 'How much of its step a note fills. 0.5 is short, 2 overlaps.', eg: '.length(0.5)', def: 0.5, range: [0.05, 8] },
 

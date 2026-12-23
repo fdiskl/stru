@@ -85,6 +85,8 @@ scene drop(16) { kick[x...x...x...x...] }
 
 Paste a program into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, cut-up samples, exact chord voicings) is listed, not silently dropped.
 
+If the song links to its own samples, they're downloaded and kept in your browser under **Sounds**. Some sites don't let other pages download from them. Then the nearest built-in sound plays instead, and the importer says so. A Share link carries only the code, not the samples.
+
 | Strudel | stru |
 | --- | --- |
 | `$: s("bd*4, [~ cp]*2")` | `kick[x...x...x...x...]` and `clap[....x.......x...]` |
@@ -95,7 +97,7 @@ Paste a program into **Import**, or straight into the editor. The importer works
 
 ## In the code
 
-`src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio, all of it synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, and `src/hear.ts` is the part of it that knows what Strudel code plays.
+`src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio: the built-in sounds are all synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, `src/hear.ts` is the part of it that knows what Strudel code plays, and `src/samples.ts` finds the samples a song links to.
 
 ---
 

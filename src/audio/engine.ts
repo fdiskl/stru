@@ -72,7 +72,8 @@ type Channel = {
   nodes: AudioNode[]
 }
 
-export type Sample = { buffer: AudioBuffer; root: number }
+/** `bars`: stretch it (tape style) to last this long, whatever the tempo. */
+export type Sample = { buffer: AudioBuffer; root: number; bars?: number }
 
 export class Engine {
   ctx: BaseAudioContext
@@ -235,6 +236,8 @@ export class Engine {
 
   private sound(n: Note, time: number, barSec: number) {
     const ch = this.channels.get(n.track) ?? this.channel(n.track, new Set(Object.keys(n.p)))
+    // A pluck starts at once: a sound that swells in would be gone before it got loud.
+    if (n.p.decay !== undefined && n.p.attack === undefined) n = { ...n, p: { ...n.p, attack: 0.004 } }
     const p = n.p
     const now = (v: Param | undefined, d: number) => { const x = typeof v === 'number' ? v : typeof v === 'function' ? v(n.t) : d; return Number.isFinite(x) ? x : d }
     time = Math.max(time, this.ctx.currentTime) + now(p.strumAt, 0)
@@ -287,6 +290,13 @@ export class Engine {
       f.Q.value = q
       move(f.frequency, v, d, x => clamp(x, 20, 20000))
       return f
+    }
+    if (p.decay !== undefined) {
+      const fade = this.ctx.createGain(), from = time + clamp(now(p.attack, 0), 0, 4), end = from + clamp(now(p.decay, 0.2), 0.01, 6)
+      fade.gain.setValueAtTime(1, from)
+      fade.gain.exponentialRampToValueAtTime(0.001, end)
+      fade.gain.setValueAtTime(0, end)
+      fade.connect(into); into = fade
     }
     const res = p.res === undefined ? null : clamp(now(p.res, 0.5), 0, 1)
     if (p.highpass !== undefined) {
@@ -484,12 +494,13 @@ export class Engine {
       if (meta.kind === 'slice') {
         // The built-in break plays at whatever speed fits the bar, like an old sampler.
         if (!own) rate = buf.duration / barSec
+        else if (own.bars) rate = buf.duration / (own.bars * barSec)
         rate *= 2 ** ((now(n.p.up, 0) + 12 * now(n.p.oct, 0)) / 12)
         offset = n.slice > 0 ? (((n.slice - 1) % 8) / 8) * buf.duration : 0
         len = Math.min(dur, (buf.duration - offset) / rate)
         fade = Math.min(fade, 0.012)
       } else {
-        rate = 2 ** (((n.midi ?? own!.root) - own!.root) / 12)
+        rate = 2 ** (((n.midi ?? own!.root) - own!.root) / 12) * (own!.bars ? buf.duration / (own!.bars * barSec) : 1)
         len = Math.min(n.p.length === undefined ? 1e9 : dur, buf.duration / rate)
       }
     } else if (n.sound === 'piano') {

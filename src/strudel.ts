@@ -3,17 +3,30 @@
 // equivalent is left out and listed, so nothing goes missing quietly.
 import { mod, noteName, parseKey, parseNote, SCALES } from './lang/theory.ts'
 import { Program } from './lang/run.ts'
-import { SOUNDS } from './lang/words.ts'
-import { bjorklund, chordName, Hearing, writeOut, type Heard, type Kind } from './hear.ts'
+import { SOUNDS, type Sound } from './lang/words.ts'
+import { take, type Bank, type Source, type Want } from './samples.ts'
+import { bjorklund, chordName, Hearing, nameOf, writeOut, type Heard, type SoundOf, type V } from './hear.ts'
 
-export type Imported = { code: string; notes: string[] }
+export type Imported = {
+  code: string
+  notes: string[]
+  /** Sample packs the code links to. Read them with openPacks and import again with the result. */
+  sources: Source[]
+  /** Recordings the code above needs, under the names it calls them. */
+  wants: Want[]
+}
+export type Options = {
+  bank?: Bank
+  /** What to call a recording. The same recording played the same way should keep its name. */
+  name?: (id: string, want: Omit<Want, 'name'>) => string
+}
 
 // ───────── just enough JavaScript ─────────
 
 export type JS =
   | { k: 'str'; s: string; raw?: true } | { k: 'num'; x: number } | { k: 'id'; name: string }
   | { k: 'call'; f: JS; args: JS[] } | { k: 'dot'; on: JS; name: string } | { k: 'arr'; items: JS[] }
-  | { k: 'fn'; params: string[]; body: JS } | { k: 'bin'; op: string; a: JS; b: JS } | { k: 'none' }
+  | { k: 'fn'; params: string[]; body: JS } | { k: 'bin'; op: string; a: JS; b: JS } | { k: 'obj'; items: [string, JS][] } | { k: 'none' }
 type Line = { label: string | null; name: string | null; e: JS }
 
 function tokenize(src: string): { t: string; v: string; nl: boolean }[] {
@@ -104,9 +117,14 @@ class Reader {
       return e
     }
     if (this.eat('{')) {
-      // An object, such as a list of samples. Nothing in it plays by itself.
-      for (let deep = 1; deep; this.i++) { if (this.i >= this.ts.length) throw 0; if (this.is('{')) deep++; else if (this.is('}')) deep-- }
-      return { k: 'none' }
+      const items: [string, JS][] = []
+      while (!this.eat('}')) {
+        const key = this.ts[this.i++]
+        if (!key || key.t === 'op') throw 0
+        items.push([key.v, this.eat(':') ? this.expr() : { k: 'id', name: key.v }])
+        if (!this.eat(',') && !this.is('}')) throw 0
+      }
+      return { k: 'obj', items }
     }
     throw 0
   }
@@ -393,6 +411,11 @@ type Voice = {
 
 // ───────── the translation ─────────
 
+/** A plain value written in the code, such as a list of sample files. */
+function json(e: JS): unknown {
+  return e.k === 'str' ? e.s : e.k === 'num' ? e.x : e.k === 'arr' ? e.items.map(json) : e.k === 'obj' ? Object.fromEntries(e.items.map(([k, v]) => [k, json(v)])) : null
+}
+
 class Translator {
   notes = new Set<string>()
   head: string[] = []
@@ -402,6 +425,11 @@ class Translator {
   named = 0
   kits = new Set<string>()
   warn = (s: string) => { this.notes.add(s) }
+  sources: Source[] = []
+  sounds: Record<string, Sound> = { ...SOUNDS }
+  wants = new Map<string, Want>()
+  opts: Options
+  constructor(opts: Options) { this.opts = opts }
 
   num(e: JS | undefined): number | null {
     if (!e) return null
@@ -463,6 +491,10 @@ class Translator {
     const clamp = (lo: number, hi: number) => (x: number) => Math.min(hi, Math.max(lo, x))
     switch (name) {
       case 'rev': return ['.reverse']
+      case 'decay': case 'dec': return one('decay', x => Math.max(0.01, x))
+      // Not a word here: write() uses it to tell plucks from notes that hold.
+      case 'sustain': case 'sus': { const x = this.num(a); return x === null ? null : [`.sustain(${x})`] }
+      case 'adsr': case 'ad': return a?.k === 'str' ? a.s.split(':').slice(0, 4).flatMap((x, i) => this.effect(['attack', 'decay', 'sustain', 'release'][i], [{ k: 'num', x: Number(x) || 0 }]) ?? []) : null
       case 'pan': return one('pan', x => x * 2 - 1)
       case 'lpq': case 'resonance': case 'q': case 'hpq': return one('res', x => Math.min(1, x / 20))
       case 'gain': case 'velocity': case 'postgain': return one('vol', clamp(0, 2))
@@ -558,7 +590,7 @@ class Translator {
       // s("sawtooth").note("c2") says the sound first.
       if (v.mode === 's' && v.pat && a?.k === 'str' && (name === 'note' || name === 'n')) {
         const first = leaves(v.pat)[0]?.split(':')[0]
-        if (name === 'note' || (first && !/^(drum|slice)$/.test(SOUNDS[this.sound(first)].kind))) { v.sound = first ?? null; v.mode = null; v.pat = null }
+        if (name === 'note' || (first && (this.owns(first) || !this.hits(this.sound(first))))) { v.sound = first ?? null; v.mode = null; v.pat = null }
       }
       if (name === 'note') { if (a?.k === 'str') v.pat = mini(a.s, this.warn); v.mode = v.mode === 'n' && v.scale ? 'n' : 'note' }
       else if (name === 'n') { if (a?.k === 'str') { if (v.mode === 's') { this.warn('sample numbers'); return v } v.pat = mini(a.s, this.warn) } v.mode = 'n' }
@@ -603,7 +635,28 @@ class Translator {
     return vs.map(v => ({ ...v, tail: [...v.tail, ...(got ?? [])] }))
   }
 
-  sound(name: string): string {
+  private owns = (id: string) => !!this.opts.bank?.has(id.split(':')[0])
+  private hits = (sound: string) => /^(drum|slice)$/.test(this.sounds[sound].kind)
+  /** One of the linked recordings, under a name that works here. */
+  private recording(id: string, kind: Want['kind'], note: number, bars?: number): string {
+    const key = `${id.replace(/:0$/, '')}|${kind}|${bars ?? ''}`, had = this.wants.get(key)
+    if (had) return had.name
+    const { url, root } = take(this.opts.bank!, id, note)!
+    const want = { url, kind, bars, root: kind === 'poly' ? root ?? 36 : 60 }
+    let name = this.opts.name?.(id, want)
+    if (!name) {
+      const base = `s_${id.replace(/:0$/, '').toLowerCase().replace(/\W+/g, '_')}`
+      name = base
+      for (let i = 2; this.sounds[name]; i++) name = `${base}_${i}`
+    }
+    this.wants.set(key, { name, ...want })
+    this.sounds[name] = { kind, centre: kind === 'poly' ? 48 : 60, about: '' }
+    return name
+  }
+
+  sound(name: string, tuned = false): string {
+    if (this.owns(name)) return this.recording(name, tuned ? 'poly' : 'drum', 60)
+    name = name.split(':')[0]
     const clean = name.toLowerCase().replace(/^gm_/, '').replace(/^(tr)?_?(808|909|707|606)_?(?=[a-z])(?!bass|sub)/, ''), drum = DRUMS[clean] ?? DRUMS[clean.replace(/\d+$/, '')] ?? DRUMS[clean.split('_').at(-1)!]
     if (drum) return drum
     for (const [re, to] of TUNED) if (re.test(clean)) return to
@@ -614,24 +667,28 @@ class Translator {
 
   write(v: Voice, first = ''): string[] {
     if (!v.pat || silent(v.pat)) return []
-    if (v.mode === 's' && leaves(v.pat).some(s => s.includes(':'))) this.warn('sample numbers, like bd:3')
-    const tail = first + v.tail.join('')
+    const own = (s: string) => (this.owns(s) ? s : s.split(':')[0])
+    if (v.mode === 's' && leaves(v.pat).some(s => s.includes(':') && !this.owns(s))) this.warn('sample numbers, like bd:3')
+    const held = v.tail.some(t => Number(/\.sustain\(([^()]+)\)/.exec(t)?.[1]) >= 0.15)
+    if (held) this.warn('.sustain(…) (notes stay at full loudness)')
+    const words = v.tail.map(t => t.replace(held ? /\.(sustain|decay)\([^()]*\)/g : /\.sustain\([^()]*\)/g, '')).filter(Boolean)
+    const tail = first + words.join('')
     const wrap = (sound: string, inside: string, extra = '') => {
       const line = `${sound}[${inside}]${extra}${tail}`
-      return line.length < 88 ? line : `${sound}[${inside}]${extra}${first}${v.tail.map(t => `\n  ${t}`).join('')}`
+      return line.length < 88 ? line : `${sound}[${inside}]${extra}${first}${words.map(t => `\n  ${t}`).join('')}`
     }
     if (v.mode === 's' || v.mode === null) {
       // Strudel puts a whole kit in one string. Here each drum gets its own line.
       const layers = v.pat.k === 'stack' ? v.pat.items : [v.pat], out: string[] = []
       if (chooses(v.pat) && new Set(leaves(v.pat)).size > 1) this.warn('a random choice between drums (here each one decides for itself)')
-      for (const layer of layers) for (const name of [...new Set(leaves(layer).map(s => s.split(':')[0]))]) {
-        const only = mapLeaves(layer, s => (s.split(':')[0] === name ? { k: 'leaf', s: 'x' } : { k: 'rest' })), to = this.sound(name)
-        const drum = SOUNDS[to].kind === 'drum' || SOUNDS[to].kind === 'slice'
+      for (const layer of layers) for (const name of [...new Set(leaves(layer).map(own))]) {
+        const only = mapLeaves(layer, s => (own(s) === name ? { k: 'leaf', s: 'x' } : { k: 'rest' })), to = this.sound(name)
+        const drum = this.hits(to)
         out.push(wrap(to, steps(drum ? (/reverse|ratchet|length/.test(tail) ? only : grid(only)) : mapLeaves(only, () => ({ k: 'leaf', s: 'c3' })), this.warn)))
       }
       return out
     }
-    const to = this.sound(v.sound ?? (v.mode === 'chord' ? 'keys' : 'triangle'))
+    const to = this.sound(v.sound ?? (v.mode === 'chord' ? 'keys' : 'triangle'), true)
     if (v.mode === 'chord') {
       return [wrap(to, steps(mapLeaves(v.pat, s => {
         const c = chordName(s)
@@ -650,7 +707,7 @@ class Translator {
       if (!scale) { this.warn(`the scale “${kind}”`); return [] }
       const mine = Object.entries(SCALES).find(([, s]) => s.join() === scale.join())?.[0], key = mine && parseKey(`${m[1][0].toUpperCase()}${m[1].slice(1)} ${mine}`)
       if (key && !this.key) { this.key = key; this.head.push(`key    = ${key.name}`) }
-      const { centre } = SOUNDS[to], tonic = key ? centre - 5 + mod(key.root - (centre - 5), 12) : 0
+      const { centre } = this.sounds[to], tonic = key ? centre - 5 + mod(key.root - (centre - 5), 12) : 0
       if (key && this.key?.name === key.name && scale.length === 7) {
         const oct = Math.round((root - tonic) / 12)
         if (oct) shift = `.oct(${oct})`
@@ -672,7 +729,7 @@ class Translator {
 
   /** Never hand over a line that this language wouldn't accept. */
   private sane(line: string): boolean {
-    const bad = new Program(line).problems[0]
+    const bad = new Program(line, this.sounds).problems[0]
     if (bad) this.warn(`“${line.length > 60 ? `${line.slice(0, 60)}…` : line}” (${bad.msg})`)
     return !bad
   }
@@ -697,15 +754,24 @@ class Translator {
     const quietly = <T>(f: () => T): [T, Set<string>] => { this.notes = new Set(); const x = f(), said = this.notes; this.notes = mine; return [x, said] }
     const say = (s: Set<string>) => s.forEach(this.warn)
     const { key } = this, head = [...this.head]
+    const ear = new Hearing({ warn: this.warn, mini: s => mini(s, w => { if (!/^a changing (speed|rhythm)/.test(w)) this.warn(w) }), vars: this.vars, loose: s => this.owns(s), effect: (n, a) => this.effect(n, a) }), [heard, heardNotes] = quietly(() => ear.listen(e, 128))
+    // Choose recordings by the notes in the middle of what they play.
+    const notes = new Map<string, V[]>()
+    for (const { v } of heard ?? []) if (v.note !== undefined && this.owns(nameOf(v))) notes.set(nameOf(v), [...(notes.get(nameOf(v)) ?? []), v])
+    for (const [id, vs] of notes) this.recording(id, 'poly', vs.map(v => v.note!).sort((a, b) => a - b)[vs.length >> 1])
     const [tidy, tidyNotes] = quietly(() => { try { return this.voices(e).flatMap(v => this.write(v, first)).filter(o => this.sane(o)) } catch { return [] } })
-    const ear = new Hearing({ warn: this.warn, mini: s => mini(s, w => { if (!/^a changing (speed|rhythm)/.test(w)) this.warn(w) }), vars: this.vars, effect: (n, a) => this.effect(n, a) }), [heard, heardNotes] = quietly(() => ear.listen(e, 128))
     if (!heard) { say(tidyNotes); return tidy }
-    const kind = (s: string): { to: string; kind: Kind; known: boolean } => {
-      const [to, said] = quietly(() => this.sound(s))
+    const kind: SoundOf = v => {
+      const id = nameOf(v), base = id.split(':')[0]
+      if (this.owns(id)) {
+        const tuned = v.note !== undefined || !!v.chord
+        return { to: this.recording(id, v.slice ? 'slice' : tuned ? 'poly' : 'drum', v.note ?? 60, tuned ? undefined : v.bars), kind: tuned && !v.slice ? 'tone' : 'hit', known: true }
+      }
+      const [to, said] = quietly(() => this.sound(base))
       say(said)
-      return { to, kind: SOUNDS[to].kind !== 'drum' && SOUNDS[to].kind !== 'slice' ? 'tone' : /^(noise|riser|vinyl)$/.test(to) ? 'held' : 'hit', known: !said.size }
+      return { to, kind: !this.hits(to) ? 'tone' : /^(noise|riser|vinyl)$/.test(to) ? 'held' : 'hit', known: !said.size }
     }
-    if (heard.some(h => /:/.test(h.v.s ?? '') || (h.v.n !== undefined && h.v.s))) heardNotes.add('sample numbers, like bd:3')
+    if (heard.some(h => !this.owns(nameOf(h.v)) && (/:/.test(h.v.s ?? '') || (h.v.n !== undefined && h.v.s)))) heardNotes.add('sample numbers, like bd:3')
     if (tidy.length && this.same([...this.head, ...tidy].join('\n'), heard, kind)) { say(heardNotes); return tidy }
     if (!heard.length && !tidyNotes.size) return tidy
     // Undo any key the tidy version asked for: written-out notes don't need one.
@@ -719,21 +785,21 @@ class Translator {
   }
 
   /** Does this code play what was heard? Dice are ignored, and chords only have to land at the right time. */
-  private same(code: string, heard: Heard[], kind: (s: string) => { to: string; kind: Kind; known: boolean }): boolean {
-    const p = new Program(code.replace(/\?(\d+%)?(?=[^[\]]*\])/g, '').replace(/\.chance\([^()]*\)/g, '').replace(/\.mute\b/g, ''))
+  private same(code: string, heard: Heard[], kind: SoundOf): boolean {
+    const p = new Program(code.replace(/\?(\d+%)?(?=[^[\]]*\])/g, '').replace(/\.chance\([^()]*\)/g, '').replace(/\.mute\b/g, ''), this.sounds)
     if (p.problems.length) return false
     // Effects the tidy version dropped, say because they came from all(…).
     const words = new Set(heard.flatMap(h => [...Object.keys(h.v.fx), ...((h.v.gain ?? 1) !== 1 ? ['vol'] : [])]))
     if ([...words].some(w => !code.includes(`.${w}`))) return false
-    const chords = new Set(heard.filter(h => h.v.chord).map(h => kind((h.v.s ?? 'triangle').split(':')[0]).to)), t = (x: number) => Math.round(x * 480)
+    const chords = new Set(heard.filter(h => h.v.chord).map(h => kind(h.v).to)), t = (x: number) => Math.round(x * 480)
     const theirs = new Map<string, number>(), ours = new Map<string, number>()
     // Leave out the first bars: something shifted later has nothing before it here.
     for (const { t: at, d, v } of heard) if (at >= 2 - 1e-6 && at < 34 - 1e-6) {
-      const { to, kind: k, known } = kind((v.s ?? 'triangle').split(':')[0])
+      const { to, kind: k, known } = kind(v)
       theirs.set(`${t(at)}|${to}|${chords.has(to) ? '' : k === 'tone' ? ((v.note ?? (known ? 36 : 48)) + (v.up ?? 0)).toFixed(1) : ''}`, k === 'hit' ? 0 : d * (v.clip ?? 1))
     }
     for (let b = 0; b < 36; b++) for (const n of p.bar(b).notes) if (n.t >= 2 - 1e-6 && n.t < 34 - 1e-6) {
-      const tone = SOUNDS[n.sound].kind !== 'drum' && SOUNDS[n.sound].kind !== 'slice'
+      const tone = !this.hits(n.sound)
       ours.set(`${t(n.t)}|${n.sound}|${tone && !chords.has(n.sound) ? n.midi!.toFixed(1) : ''}`, n.d)
     }
     // Of “a | b” only one plays, so all we can ask is that nothing new appears.
@@ -756,7 +822,12 @@ class Translator {
         if (x) { this.cps = /cps/i.test(e.f.name) ? x : x / 60; tempo = Math.round(this.cps * 240 * 100) / 100 }
         return
       }
-      if (e.k === 'call' && e.f.k === 'id' && /^(samples|aliasBank|soundAlias)$/.test(e.f.name)) { this.warn('samples(…) (drop audio files on the page instead)'); return }
+      if (e.k === 'call' && e.f.k === 'id' && /^(samples|aliasBank|soundAlias)$/.test(e.f.name)) {
+        const what = e.f.name === 'samples' && e.args[0] ? json(this.resolve(e.args[0])) : null, base = e.args[1] ? json(this.resolve(e.args[1])) : ''
+        if (typeof what === 'string' || (what && typeof what === 'object' && !Array.isArray(what))) this.sources.push({ what: what as Source['what'], base: typeof base === 'string' ? base : '' })
+        if (!this.opts.bank) this.warn('samples(…) (drop audio files on the page instead)')
+        return
+      }
       if (e.k === 'call' && e.f.k === 'id' && e.f.name === 'arrange') {
         const order: string[] = [], seen = new Map<string, string>()
         for (const a of e.args) if (a.k === 'arr') {
@@ -777,12 +848,13 @@ class Translator {
     // all(f) and each(f) change every part, wherever they were written.
     const whole = lines.filter(l => !l.name && l.e.k === 'call' && l.e.f.k === 'id' && /^(all|each)$/.test(l.e.f.name)).map(l => (l.e as Extract<JS, { k: 'call' }>).args[0])
     for (const l of lines) try { line(l) } catch { this.warn('a line I couldn’t read') }
-    if (!body.length && !scenes.length) return { code: '', notes: [...this.notes] }
+    if (!body.length && !scenes.length) return { code: '', notes: [...this.notes], sources: this.sources, wants: [] }
     if (tempo < 20 || tempo > 400) this.warn(`a tempo of ${tempo} (the limits are 20 and 400)`)
     tempo = Math.min(400, Math.max(20, tempo))
-    return { code: [`tempo  = ${tempo}`, ...this.head, '', [...body, ...scenes].join('\n\n'), ''].join('\n'), notes: [...this.notes] }
+    const code = [`tempo  = ${tempo}`, ...this.head, '', [...body, ...scenes].join('\n\n'), ''].join('\n')
+    return { code, notes: [...this.notes], sources: this.sources, wants: [...this.wants.values()].filter(w => new RegExp(`\\b${w.name}\\[`).test(code)) }
   }
 }
 
-export const fromStrudel = (src: string): Imported => new Translator().run(src)
+export const fromStrudel = (src: string, opts: Options = {}): Imported => new Translator(opts).run(src)
 export const looksLikeStrudel = (s: string) => /\b(s|sound|note|n|chord)\(\s*["'`]|\bsetcp[ms]\(|^\s*_?\$:/m.test(s)

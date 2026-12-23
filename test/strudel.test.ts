@@ -96,7 +96,7 @@ test('every starts on the first bar, chance is per hit', () => {
 test('muting nested patterns, drum machine names, lost settings', () => {
   assert.match(port('_$: s("[bd [bd bd]] cp")').code, /\]\.mute/)
   assert.match(port('s("808bd 808sd")').code, /kick\[[\s\S]*snare\[/)
-  assert.ok(fromStrudel('note("c").decay(.1).unison(5)').notes.length === 2)
+  assert.ok(fromStrudel('note("c").decay(.1).unison(5)').notes.length === 1)
 })
 test('half-typed Strudel never throws', () => {
   const src = 'setcpm(120/4)\nconst a = "<0 2>"\n$: n("0 [2 4]*2 <1 3>").add(a).scale("C:minor").every(4, x=>x.rev()).struct("x(3,8)")\n_$: s("bd*4, hh(5,8)?").bank("tr808").off(1/8, add(2))'
@@ -139,4 +139,11 @@ test('objects, several parameters, register and all()', () => {
   assert.equal(port("samples({ bd: 'x.wav' }, 'https://a.b/')\nnote(\"c3\").echoWith(3, 1/8, (x, i) => x.add(note(i * 12)))").p.bar(1).notes.length, 3)
   assert.match(port("const wub = register('wub', p => p.s(\"saw\").lpf(300))\nnote(\"c2\").wub()").code, /saw\[c2\]\.lowpass\(300\)/)
   assert.match(port('$: s("bd*4")\nall(x => x.room(.5))').code, /reverb\(0\.5\)/)
+})
+
+test('decay without sustain is a pluck, with sustain it holds', () => {
+  assert.match(port('note("c3 e3").s("sawtooth").decay(.1).sustain(0)').code, /saw\[c3 e3\]\.decay\(0\.1\)\n/)
+  assert.doesNotMatch(port('note("c3 e3").s("sawtooth").decay(.1).sustain(.6)').code, /decay|sustain/)
+  assert.match(port('note("c3 e3").adsr("0.01:.2:0:.1")').code, /\.attack\(0\.01\)\.decay\(0\.2\)\.release\(0\.1\)/)
+  assert.match(port('note("c3 e3".add("<0 2>")).decay(.1).sustain(0).off(1/8, x => x.add(note(12)))').code, /\.decay\(0\.1\)[^]*\.decay\(0\.1\)/)
 })

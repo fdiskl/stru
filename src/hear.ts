@@ -13,8 +13,12 @@ export type V = {
   x?: number | string
   /** Which eighth of a drum break, from 1. */
   slice?: number
+  /** The recording is sped up or slowed down to last this many bars. */
+  bars?: number
   note?: number; n?: number; s?: string; chord?: string; up?: number
   gain?: number; vel?: number; clip?: number; chance?: number
+  /** It stays loud after the first moment, so .decay(…) doesn't silence it. */
+  held?: boolean
   scale?: { root: number; steps: number[] }
   /** Comes from smooth noise, so a small amount added to a pitch is only a wobble. */
   soft?: true
@@ -120,7 +124,7 @@ const roll = (t: number) => { const x = Math.sin(t * 12.9898 + 78.233) * 43758.5
 
 // ───────── values ─────────
 
-function midi(x: number | string | undefined): number | null {
+export function midi(x: number | string | undefined): number | null {
   if (typeof x === 'number') return x
   const m = /^([a-gA-G])([#bsf]*)(-?\d)?$/.exec(x ?? '')
   if (!m) return null
@@ -162,6 +166,8 @@ export type Helper = {
   warn: (s: string) => void
   mini: (s: string) => Mini
   vars: Map<string, JS>
+  /** A recording that can be cut up and stretched. */
+  loose: (sound: string) => boolean
   /** What an effect is called here, as text, or null if there's nothing like it. */
   effect: (name: string, args: JS[]) => string[] | null
 }
@@ -174,7 +180,7 @@ const SIGNALS: Record<string, (t: number) => number> = {
 const INTERVALS: Record<string, number> = { '1P': 0, '2m': 1, '2M': 2, '3m': 3, '3M': 4, '4P': 5, '5P': 7, '6m': 8, '6M': 9, '7m': 10, '7M': 11, '8P': 12 }
 const interval = (s: string): number | undefined => (s.startsWith('-') && INTERVALS[s.slice(1)] !== undefined ? -INTERVALS[s.slice(1)] : INTERVALS[s])
 /** These change nothing we can hear, or nothing we can copy but don't need to. */
-const NOTHING = /^(orbit|o|color|_?pianoroll|_?punchcard|spiral|analyze|fft|markcss|tag|log|p|theme|fontFamily|compressor|fit|dict|anchor|mode|voicings?|offset|cut|out|i|release|colour|setVoicingRange|q\d*|d\d+)$/
+const NOTHING = /^(orbit|o|color|_?pianoroll|_?punchcard|spiral|analyze|fft|markcss|tag|log|p|theme|fontFamily|compressor|dict|anchor|mode|voicings?|offset|cut|out|i|release|colour|setVoicingRange|q\d*|d\d+)$/
 
 export class Hearing {
   h: Helper
@@ -235,7 +241,7 @@ export class Hearing {
         if (/^[a-g][bs]?\d$/.test(e.name)) return pure(plain(e.name))
         return (...a) => { const p = a.at(-1); if (!(p instanceof Pat)) throw new Error(e.name); return this.method(p, e.name, a.slice(0, -1), []) }
       }
-      case 'none': return null
+      case 'none': case 'obj': return null
       case 'dot': if (e.on.k === 'id' && e.on.name === 'Math') { const f = (Math as unknown as Record<string, unknown>)[e.name]; return typeof f === 'function' ? (...a) => (f as (...n: unknown[]) => number)(...a) : (f as number) } return go({ k: 'call', f: e, args: [] })
       case 'call': break
     }
@@ -400,15 +406,34 @@ export class Hearing {
       case 'never': return p
       case 'piano': return p.map(v => ({ ...as1(v, 'note'), s: 'piano' }))
       case 'slice': case 'splice': {
-        const at = by(1)
-        if (!/break|amen/.test(p.q(0, 1)[0]?.v.s ?? '')) { this.h.warn(`.${name}(…) (cutting up samples)`); return both(at, p, (_, v) => v) }
-        return each(0, n => both(at, p, (i, v) => ({ ...v, slice: Math.floor((mod(Math.round(amount(i)), n) / n) * 8) + 1 })))
+        const at = by(1), of = p.q(0, 1)[0]?.v.s ?? '', own = this.h.loose(of)
+        if (!own && !/break|amen/.test(of)) { this.h.warn(`.${name}(…) (cutting up samples)`); return both(at, p, (_, v) => v) }
+        const longest = Math.max(0, ...at.q(0, 8).map(h => h.e - h.b))
+        return each(0, n => both(at, p, (i, v) => ({ ...v, slice: Math.floor((mod(Math.round(amount(i)), n) / n) * 8) + 1, ...(own && name === 'splice' && longest ? { bars: n * longest } : {}) })))
       }
       // Stretched over n bars, a loop starts once every n bars. The built-in break always fills one.
-      case 'loopAt': return /break|amen/.test(p.q(0, 1)[0]?.v.s ?? '') ? p : each(0, n => fast(p, 1 / n))
+      case 'fit': return p.map((v, h) => (this.h.loose(v.s ?? '') ? { ...v, bars: +(h.e - h.b).toFixed(4) } : v))
+      case 'loopAt': if (this.h.loose(p.q(0, 1)[0]?.v.s ?? '')) return each(0, n => fast(p, 1 / n).map(v => ({ ...v, bars: n })))
+        return /break|amen/.test(p.q(0, 1)[0]?.v.s ?? '') ? p : each(0, n => fast(p, 1 / n))
       case 'as': { const names = String(by(0).q(0, 1)[0]?.v.x ?? '').split(':'); return p.map(v => String(v.x ?? '').split(':').reduce((o, bit, i) => { const x = isNaN(Number(bit)) ? bit : Number(bit), k = names[i]; return k === 'clip' || k === 'gain' ? { ...o, [k]: Number(x) } : /^(s|note|n|freq)$/.test(k ?? '') ? { ...o, ...as1({ x, fx: {} }, k), fx: o.fx } : o }, { fx: v.fx } as V)) }
       case 'hush': return silence
       case 'pan': if (typeof a[0] === 'function') return p; break
+      case 'decay': case 'dec': return both(p, by(0), (x, y) => { const s = Math.max(0.01, amount(y)); return x.held ? x : { ...x, fx: { ...x.fx, decay: `.decay(${+s.toFixed(3)})` } } })
+      case 'sustain': case 'sus': return both(p, by(0), (x, y) => {
+        if (amount(y) < 0.15) return { ...x, held: false }
+        const { decay: _, ...fx } = x.fx
+        this.h.warn('.sustain(…) (notes stay at full loudness)')
+        return { ...x, held: true, fx }
+      })
+      case 'adsr': case 'ad': {
+        const xs = String(by(0).q(0, 1)[0]?.v.x ?? '').split(':').map(Number), names = ['attack', 'decay', 'sustain', 'release']
+        return xs.slice(0, 4).reduce((q, x, i) => (Number.isFinite(x) ? this.method(q, names[i], [x], [{ k: 'num', x }]) : q), p)
+      }
+      case 'bank': {
+        const kit = String(by(0).q(0, 1)[0]?.v.x ?? '')
+        if (p.q(0, 1).some(h => this.h.loose(`${kit}_${h.v.s}`))) return p.map(v => (this.h.loose(`${kit}_${v.s}`) ? { ...v, s: `${kit}_${v.s}` } : v))
+        break
+      }
       case 'arpWith': case 'chop': case 'striate': this.h.warn(`.${name}(…) (cutting up samples)`); return p
     }
     const own = this.h.vars.get(name)
@@ -482,14 +507,17 @@ const show = (x: number) => String(+x.toFixed(4))
 const GRIDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 15, 16, 18, 20, 21, 24, 28, 30, 32, 36, 40, 42, 48, 60, 64, 72, 80, 96]
 
 export type Kind = 'hit' | 'held' | 'tone'
+export type SoundOf = (v: V) => { to: string; kind: Kind; known: boolean }
+/** “bd:3”, or n(3) with s("bd"). */
+export const nameOf = (v: V) => { const s = v.s ?? 'triangle'; return s.includes(':') ? s.split(':').slice(0, 2).join(':') : v.n ? `${s}:${Math.round(v.n)}` : s }
 /** Turn notes into lines: same sound, same settings, nothing overlapping. */
-export function writeOut(heard: Heard[], bars: number, random: boolean, soundOf: (s: string) => { to: string; kind: Kind; known: boolean }, warn: (s: string) => void): Part[] {
+export function writeOut(heard: Heard[], bars: number, random: boolean, soundOf: SoundOf, warn: (s: string) => void): Part[] {
   type Full = { ev: Ev; bend: number; clip: number; gain: number }
   const by = new Map<string, { sound: string; kind: Kind; tail: string[]; evs: Full[] }>()
   // A chance that keeps drifting would need a line for every value, so use quarters.
   const drifting = new Set(heard.map(h => (h.v.chance ?? 1).toFixed(2))).size > 4
   for (const { t, d, v } of heard) {
-    const raw = (v.s ?? 'triangle').split(':')[0], { to, kind, known } = soundOf(raw)
+    const { to, kind, known } = soundOf(v)
     let what = v.slice ? String(v.slice) : 'x', bend = v.up ?? 0
     if (kind === 'tone') {
       const c = v.chord ? chordName(v.chord) : null
