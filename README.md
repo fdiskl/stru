@@ -1,8 +1,14 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<p align="center"><img src="assets/icon.svg" width="88" height="88" alt=""></p>
 
-# stru
+<h1 align="center">stru</h1>
 
-A small language for playing music live, in the browser. Like [Strudel](https://strudel.cc), but the music isn't trapped inside strings.
+<p align="center">Write a few lines of code, and hear them as music.</p>
+
+A small programming language for making music, with an editor that runs in your browser. Press play, then change the code: the music keeps going and picks up your changes. Every line is an instrument, and you can see each note coming.
+
+![A house track playing in stru: the code on the left, its notes coming in from the right](docs/images/playing.png)
+
+This is most of that song. An `x` is a hit, a dot is a rest, and numbers are notes that follow the chords:
 
 ```
 tempo  = 122
@@ -21,13 +27,26 @@ if bar % 4 == 3 {
 
 ## Run it
 
+You need [Node](https://nodejs.org) 22.18 or newer, and [pnpm](https://pnpm.io/installation).
+
 ```
+git clone https://github.com/fdiskl/stru
+cd stru
 pnpm install
-pnpm dev      # opens on localhost
-pnpm build    # one self-contained file: dist/index.html
-pnpm test
-pnpm run docs # writes docs/ from src/guide.ts
+pnpm dev
 ```
+
+Open the address it prints and press play. There are 12 songs to take apart under **Songs**.
+
+`pnpm build` puts the whole app in one file, `dist/index.html`, which also works offline.
+
+## Learn it
+
+- [The guide](docs/guide.md): 15 short chapters, from a first beat to a whole song
+- [Every word](docs/words.md) in the language, with an example of each
+- [Coming from Strudel](#coming-from-strudel)
+
+The app has all of this too, under **Guide**, where every example opens in the editor with one click.
 
 ## How the language works
 
@@ -71,8 +90,6 @@ scene intro(8) { pad[x___].lowpass(300..3k over 8) }
 scene drop(16) { kick[x...x...x...x...] }
 ```
 
-**Guide** in the app explains all of this in 15 short chapters. Every example opens in the editor with one click, and so does one for each word in the language. To read it here: [the guide](docs/guide.md) and [every word](docs/words.md).
-
 ## The page
 
 - Steps are buttons, numbers drag, notes drag up and down, and `slider(v, lo, hi)` and `toggle(true)` draw real controls in the code. All of it edits the text, so undo always works.
@@ -87,7 +104,9 @@ scene drop(16) { kick[x...x...x...x...] }
 
 ## Coming from Strudel
 
-Paste a program into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, exact chord voicings) is listed, not silently dropped.
+[Strudel](https://strudel.cc) is a well-known tool for live-coding music in JavaScript. stru has the same idea, but its patterns are part of the language instead of text inside strings.
+
+Paste a program or a strudel.cc share link into **Import**, or straight into the editor. The importer works out every note the Strudel code plays, checks its own translation against that, and writes the notes out where there's no tidier way. Whatever can't be carried over (random rolls, exact chord voicings) is listed, not silently dropped.
 
 If the song links to its own samples, they're downloaded and kept in your browser under **Sounds**. Some sites don't let other pages download from them. Then the nearest built-in sound plays instead, and the importer says so. A Share link remembers where the samples are, so whoever opens it hears them too. Recordings of your own stay on your computer.
 
@@ -101,10 +120,16 @@ What repeats is said once: a riff that moves becomes `.up(turn(0, 5, 7, 0) over 
 | `.lpf(sine.range(200, 2000).slow(4))` | `.lowpass(200~2k over 4)` |
 | `.every(4, x => x.rev())` | `.every(4, reverse, 0)` |
 
-## In the code
+## Working on the code
+
+```
+pnpm test
+pnpm check      # types
+pnpm run docs   # writes docs/ from src/guide.ts
+```
 
 `src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio: the built-in sounds are all synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, `src/hear.ts` is the part of it that knows what Strudel code plays, and `src/samples.ts` finds the samples a song links to. `src/tidy.ts` shortens a song and `src/unfold.ts` writes a line out; both check that the notes stay the same. `src/guide.ts` is the guide and all its examples.
 
----
+[MIT licence](LICENSE). Not part of the Strudel project, and contains none of its code.
 
 Created in [T3 Code](https://t3.codes).
