@@ -40,9 +40,9 @@ pnpm dev
 
 Open the address it prints and press play. There are 12 songs to take apart under **Songs**.
 
-`pnpm build` puts the whole app in one file, `dist/index.html`, which also works offline.
+`pnpm build` puts the whole app in one file, `dist/index.html`, which also works offline. (`preview.png` next to it is only the picture that shows when somebody posts a link.)
 
-`pnpm run deploy` builds it and puts it on Cloudflare Workers as a plain file, with the settings in `wrangler.jsonc`.
+`pnpm run deploy` builds it and puts it on Cloudflare Workers as plain files, with the settings in `wrangler.jsonc`.
 
 ## Learn it
 
@@ -129,8 +129,11 @@ What repeats is said once: a riff that moves becomes `.up(turn(0, 5, 7, 0) over 
 ```
 pnpm test
 pnpm check      # types
+pnpm build
 pnpm run docs   # writes docs/ from src/guide.ts
 ```
+
+GitHub runs the tests and the build on every pull request.
 
 `src/lang` parses and runs programs and knows nothing about sound: `new Program(source).bar(n)` gives the notes of bar `n`. `src/audio` turns notes into sound with Web Audio: the built-in sounds are all synthesised. `src/ui` is the editor and the stage, `src/strudel.ts` is the importer, `src/hear.ts` is the part of it that knows what Strudel code plays, and `src/samples.ts` finds the samples a song links to. `src/tidy.ts` shortens a song and `src/unfold.ts` writes a line out; both check that the notes stay the same. `src/guide.ts` is the guide and all its examples.
 

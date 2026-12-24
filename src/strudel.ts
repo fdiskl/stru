@@ -52,7 +52,7 @@ export async function strudelSource(input: string, read: typeof fetch = fetch): 
   const endpoint = new URL('https://pidxdsxphlhzjnzmifth.supabase.co/rest/v1/code_v1')
   endpoint.searchParams.set('select', 'code')
   endpoint.searchParams.set('hash', `eq.${key}`)
-  const response = await read(endpoint, { headers: { apikey: apiKey } })
+  const response = await read(endpoint, { headers: { apikey: apiKey } }).catch(() => { throw new Error('I couldn’t reach Strudel to open that link. Try again, or paste the code itself.') })
   if (!response.ok) throw new Error(`Strudel couldn’t load that shared code (HTTP ${response.status}).`)
   const rows: unknown = await response.json()
   const code = Array.isArray(rows) && rows[0] && typeof rows[0] === 'object' ? (rows[0] as { code?: unknown }).code : null
