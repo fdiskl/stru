@@ -187,15 +187,17 @@ export class Stage {
     // ── the needle: a live waveform where the music meets the code ──
     if (wide) {
       g.strokeStyle = ink; g.lineWidth = 2.5; g.lineJoin = 'round'
+      // It starts below the menu, so it never crosses the words there.
+      const y0 = 60
       g.beginPath()
       if (transport.playing) {
         transport.engine.meter.getFloatTimeDomainData(this.wave)
         const n = 180
         for (let i = 0; i <= n; i++) {
           const v = this.wave[Math.floor((i / n) * 1000)], edge = Math.sin((Math.PI * i) / n)
-          g.lineTo(x0 + v * 30 * edge, (i / n) * H)
+          g.lineTo(x0 + v * 30 * edge, y0 + (i / n) * (H - y0))
         }
-      } else { g.moveTo(x0, 0); g.lineTo(x0, H) }
+      } else { g.moveTo(x0, y0); g.lineTo(x0, H) }
       g.stroke()
     }
 

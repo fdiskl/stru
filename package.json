@@ -4,6 +4,11 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "description": "A small language for making music live in the browser",
+  "homepage": "https://stru.mr-ddos.workers.dev",
+  "repository": { "type": "git", "url": "git+https://github.com/fdiskl/stru.git" },
+  "packageManager": "pnpm@10.26.2",
+  "engines": { "node": ">=22.18" },
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",

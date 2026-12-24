@@ -101,7 +101,7 @@ function preview(name: string) {
 
 // ───────── the page ─────────
 
-const mine = store.get('code'), link = await fromLink(), linked = link?.code ?? null
+const mine = store.get('code'), opening = await fromLink(), link = opening === 'broken' ? null : opening, linked = link?.code ?? null
 // Until its samples are here, a linked song knows their names and plays the rest.
 for (const { name, ...meta } of link?.wants ?? []) { own[name] = about(meta); metas.set(name, meta) }
 sounds = { ...SOUNDS, ...own }
@@ -217,7 +217,7 @@ function tools() {
     return
   }
   if (offers) { more(); return }
-  el.append(h('span', { class: 'hint' }, 'Click steps, drag numbers and notes. While it plays, hold a button on the right. The guide has the rest.'))
+  el.append(h('span', { class: 'hint' }, 'Click steps, drag numbers and notes. While it plays, hold down one of the dark buttons. The guide has the rest.'))
 }
 
 const again = (at: number) => { const d = scanOf(view.state).dice.find(d => d.from === at); if (d) reroll(view, d) }
@@ -328,7 +328,7 @@ addEventListener('pointermove', e => { mouse.x = e.clientX / innerWidth; mouse.y
 
 const panel = $('#panel')
 let opened: HTMLElement | null = null, byKey = false
-function close() { if (panel.hidden) return; panel.hidden = true; opened?.setAttribute('aria-expanded', 'false'); if (byKey) opened?.focus(); opened = null }
+function close() { if (panel.hidden) return; panel.hidden = true; if (recorder && opened?.dataset.panel === 'sounds') say('Still recording.', 'Stop', () => recorder?.stop()); opened?.setAttribute('aria-expanded', 'false'); if (byKey) opened?.focus(); opened = null }
 const PANELS: Record<string, () => (Node | string)[]> = { songs, guide, sounds: soundsPanel, import: importPanel, save, colours: coloursPanel }
 for (const b of document.querySelectorAll<HTMLElement>('[data-panel]')) {
   b.setAttribute('aria-expanded', 'false')
@@ -499,21 +499,27 @@ function save() {
 
 // ───────── your own sounds ─────────
 
+/** Lives outside the panel, so closing the panel never leaves a microphone on that can't be stopped. */
+let recorder: MediaRecorder | null = null, asking = false
+
 function soundsPanel() {
   const fromSongs = Object.keys(own).filter(n => metas.get(n)?.url), list = Object.keys(own).filter(n => !metas.get(n)?.url)
   const file = h('input', { type: 'file', accept: 'audio/*', multiple: true, hidden: true, change: () => void addFiles([...((file as HTMLInputElement).files ?? [])]) })
-  let recorder: MediaRecorder | null = null
+  const again = () => { if (opened?.dataset.panel === 'sounds') show('sounds', opened) }
   const rec = h('button', { class: 'do', click: async () => {
     if (recorder) { recorder.stop(); return }
+    if (asking) return
+    asking = true
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }), parts: Blob[] = []
       recorder = new MediaRecorder(stream)
       recorder.ondataavailable = e => parts.push(e.data)
-      recorder.onstop = async () => { stream.getTracks().forEach(t => t.stop()); recorder = null; rec.textContent = 'Record'; await addSound(freeName('me'), await new Blob(parts).arrayBuffer(), true) }
+      recorder.onstop = async () => { stream.getTracks().forEach(t => t.stop()); recorder = null; again(); await addSound(freeName('me'), await new Blob(parts).arrayBuffer(), true) }
       recorder.start()
-      rec.textContent = 'Stop recording'
-    } catch { say('No microphone. Allow it in your browser’s site settings, or drop a file instead.') }
-  } }, 'Record')
+      again()
+    } catch { recorder = null; say('No microphone. Allow it in your browser’s site settings, or drop a file instead.') }
+    asking = false
+  } }, recorder ? 'Stop recording' : 'Record')
   return [h('h2', {}, 'Your sounds'), h('p', {}, 'Drop audio files anywhere on the page. A short one becomes a hit you can tune with numbers. A long one is cut into 8 slices, played with 1 to 8.'),
     h('button', { class: 'do', click: () => file.click() }, 'Choose files'), rec, file,
     ...(fromSongs.length ? [h('h3', {}, 'From Strudel songs'), h('p', {}, `${fromSongs.length} ${fromSongs.length === 1 ? 'sample' : 'samples'}: ${fromSongs.join(', ')}. Songs that use them need them.`), h('button', { class: 'do', click: () => void tidyUp(fromSongs) }, 'Delete the ones this song doesn’t use')] : []),
@@ -659,7 +665,9 @@ addEventListener('drop', e => { document.body.classList.remove('drop'); if (e.da
 addEventListener('paste', e => {
   const text = e.clipboardData?.getData('text') ?? ''
   if ((e.target as HTMLElement).closest?.('.cm-editor') && looksLikeStrudel(text)) say('That looks like Strudel.', 'Convert it', () => void (async () => {
-    const before = view.state.doc, r = await convert(text, say)
+    const before = view.state.doc
+    let r: Imported
+    try { r = await convert(text, say) } catch (e) { say((e as Error).message); return }
     if (!r.code) { say('I couldn’t find anything that plays in there.'); return }
     if (before !== view.state.doc) { say('You kept writing, so nothing was replaced. Import will convert it.'); return }
     replace(r.code)
@@ -713,14 +721,16 @@ async function toLink() {
   const z = await pipe(new TextEncoder().encode(pack(view.state.doc.toString(), wants)) as Uint8Array<ArrayBuffer>, new CompressionStream('deflate-raw'))
   return `${location.href.split('#')[0]}#${btoa(String.fromCharCode(...z)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
 }
-async function fromLink(): Promise<{ code: string; wants: Want[] } | null> {
+/** Whether the address has a song in it, and not a page of the guide. */
+function hasSong() { return location.hash.length > 8 && !location.hash.startsWith('#guide') }
+async function fromLink(): Promise<{ code: string; wants: Want[] } | 'broken' | null> {
+  if (!hasSong()) return null
   const code = location.hash.slice(1)
-  if (code.length < 8 || code.startsWith('guide')) return null
+  history.replaceState(null, '', location.pathname + location.search)
   try {
     const raw = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
-    history.replaceState(null, '', location.pathname + location.search)
     return unpack(new TextDecoder().decode(await pipe(raw, new DecompressionStream('deflate-raw'))), n => !!(SOUNDS[n] || MODS[n] || FUNCS[n] || KEYWORDS[n] || SETTINGS[n] || VALUES[n]))
-  } catch { return null }
+  } catch { return 'broken' }
 }
 
 function lights(dark: boolean) {
@@ -829,9 +839,12 @@ if (linked && mine && linked !== mine && !SONGS.some(s => s.code === mine)) {
   keep(mine)
   say('You opened somebody’s song. Yours is in Songs.', 'Back to mine', () => replace(mine))
 }
+if (opening === 'broken') say('The song in that link is damaged. Ask for it again, and copy the whole link.')
 tools()
 /** #guide and #guide/chords open that part of the guide. */
 function hash() {
+  // A song pasted into the address of a page that's already open: start again with it.
+  if (hasSong()) { compile(true); location.reload(); return }
   const m = /^#guide(?:\/(\w+))?$/.exec(location.hash)
   if (!m) return
   chapter = m[1] ?? ''

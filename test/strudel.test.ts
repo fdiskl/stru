@@ -220,4 +220,6 @@ test('share links are opened', async () => {
   const read = (async () => new Response(JSON.stringify([{ code }]))) as typeof fetch
   assert.equal(await strudelSource('https://strudel.cc/?abcdefghijkl', read), code)
   await assert.rejects(strudelSource('https://example.com/#abc'), /strudel\.cc link|Strudel link/)
+  await assert.rejects(strudelSource('https://strudel.cc/#%%%bad'), /couldn’t decode/)
+  await assert.rejects(strudelSource('https://strudel.cc/?abcdefghijkl', (() => Promise.reject(new TypeError('Failed to fetch')))), /couldn’t reach Strudel/)
 })
