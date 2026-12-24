@@ -21,17 +21,58 @@ export type Options = {
   name?: (id: string, want: Omit<Want, 'name'>) => string
 }
 
+/** Turn a Strudel share URL into the source code the regular importer reads. */
+export async function strudelSource(input: string, read: typeof fetch = fetch): Promise<string> {
+  const text = input.trim()
+  if (!/^https?:\/\//i.test(text)) return text
+  let url: URL
+  try { url = new URL(text) } catch { throw new Error('That doesn’t look like a Strudel link.') }
+  if (!/(^|\.)strudel\.(?:cc|tidalcycles\.org)$/i.test(url.hostname)) throw new Error('Paste a Strudel link, or paste its code directly.')
+
+  // Long links keep the code in the fragment, either as plain base64 (older)
+  // or as deflate-compressed base64url (current). Fragments never reach a server.
+  const fragment = url.hash.slice(1)
+  if (fragment) {
+    try {
+      const value = decodeURIComponent(fragment)
+      if (value.startsWith('~')) {
+        const bytes = Uint8Array.from(atob(value.slice(1).replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+        const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate'))
+        return await new Response(stream).text()
+      }
+      return new TextDecoder().decode(Uint8Array.from(atob(value), c => c.charCodeAt(0)))
+    } catch { throw new Error('I couldn’t decode the code in that Strudel link.') }
+  }
+
+  // Older strudel.cc links use a 12-character database key as the first query
+  // parameter. This is the same public, read-only endpoint used by Strudel.
+  const key = [...url.searchParams.keys()].find(k => /^[\w-]{12}$/.test(k))
+  if (!key) throw new Error('This Strudel link has no code in it.')
+  const apiKey = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBpZHhkc3hwaGxoempuem1pZnRoIiwicm9sZSI6ImFub24iLCJpYXQiOjE2NTYyMzA1NTYsImV4cCI6MTk3MTgwNjU1Nn0.bqlw7802fsWRnqU5BLYtmXk_k-D1VFmbkHMywWc15NM'
+  const endpoint = new URL('https://pidxdsxphlhzjnzmifth.supabase.co/rest/v1/code_v1')
+  endpoint.searchParams.set('select', 'code')
+  endpoint.searchParams.set('hash', `eq.${key}`)
+  const response = await read(endpoint, { headers: { apikey: apiKey } })
+  if (!response.ok) throw new Error(`Strudel couldn’t load that shared code (HTTP ${response.status}).`)
+  const rows: unknown = await response.json()
+  const code = Array.isArray(rows) && rows[0] && typeof rows[0] === 'object' ? (rows[0] as { code?: unknown }).code : null
+  if (typeof code !== 'string' || !code.trim()) throw new Error('That Strudel share link has expired or has no code.')
+  return code
+}
+
 // ───────── just enough JavaScript ─────────
 
 export type JS =
   | { k: 'str'; s: string; raw?: true } | { k: 'num'; x: number } | { k: 'id'; name: string }
   | { k: 'call'; f: JS; args: JS[] } | { k: 'dot'; on: JS; name: string } | { k: 'arr'; items: JS[] }
   | { k: 'fn'; params: string[]; body: JS } | { k: 'bin'; op: string; a: JS; b: JS } | { k: 'obj'; items: [string, JS][] } | { k: 'none' }
-type Line = { label: string | null; name: string | null; e: JS }
+  /** c ? a : b, and what an if in a function comes to. */
+  | { k: 'cond'; c: JS; a: JS; b: JS }
+type Line = { label: string | null; name: string | null; e: JS; /** An if of whole lines: e is the question. */ then?: Line[]; other?: Line[] }
 
 function tokenize(src: string): { t: string; v: string; nl: boolean }[] {
   const out: { t: string; v: string; nl: boolean }[] = []
-  const re = /(\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+(?:\.\d+)?(?:e-?\d+)?|\.\d+)|([A-Za-z_$][\w$]*)|(=>|[^\s])/g
+  const re = /(\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|(\d+(?:\.\d+)?(?:e-?\d+)?|\.\d+)|([A-Za-z_$][\w$]*)|(=>|===|!==|==|!=|<=|>=|&&|\|\||[^\s])/g
   let m: RegExpExecArray | null, nl = true
   while ((m = re.exec(src))) {
     if (m[1] !== undefined) { if (m[1].includes('\n')) nl = true; continue }
@@ -50,29 +91,115 @@ class Reader {
 
   lines(onSkip: () => void): Line[] {
     const out: Line[] = []
-    while (this.i < this.ts.length) {
-      if (this.eat(';') || this.eat(',')) continue
-      const start = this.i, a = this.ts[this.i], b = this.ts[this.i + 1], c = this.ts[this.i + 2]
-      try {
-        if (a.t === 'id' && /^(const|let|var)$/.test(a.v) && b?.t === 'id' && c?.v === '=') { this.i += 3; out.push({ label: null, name: b.v, e: this.expr() }) }
-        else if (a.t === 'id' && b?.v === '=' && b.t === 'op') { this.i += 2; out.push({ label: null, name: a.v, e: this.expr() }) }
-        else if (a.t === 'id' && b?.v === ':' && b.t === 'op') { this.i += 2; out.push({ label: a.v, name: null, e: this.expr() }) }
-        else if (a.t === 'id' && a.v === 'await') this.i++
-        else out.push({ label: null, name: null, e: this.expr() })
-      } catch { onSkip(); while (this.i < this.ts.length && (this.i <= start || !this.ts[this.i].nl)) this.i++ }
-    }
+    this.skip = onSkip
+    while (this.i < this.ts.length) this.line(out)
     return out
   }
+  private skip = () => {}
 
-  private expr(): JS { return this.sum() }
-  private sum(): JS {
-    let a = this.product()
-    while (this.is('+') || this.is('-')) { const op = this.ts[this.i++].v; a = { k: 'bin', op, a, b: this.product() } }
-    return a
+  /** One statement, or as much of the next as can be read. */
+  private line(out: Line[]) {
+    if (this.eat(';') || this.eat(',') || this.eat('}')) return
+    const start = this.i, a = this.ts[this.i], b = this.ts[this.i + 1], c = this.ts[this.i + 2]
+    try {
+      if (a.t === 'id' && a.v === 'function' && b?.t === 'id' && c?.v === '(') { this.i += 2; out.push({ label: null, name: b.v, e: this.fn() }) }
+      else if (a.t === 'id' && a.v === 'if' && b?.v === '(') {
+        this.i += 2
+        const q = this.expr()
+        if (!this.eat(')')) throw 0
+        const then = this.block(), other = this.ts[this.i]?.v === 'else' && this.ts[this.i++] ? this.block() : []
+        out.push({ label: null, name: null, e: q, then, other })
+      }
+      else if (a.t === 'id' && /^(const|let|var)$/.test(a.v) && b?.t === 'id' && c?.v === '=') { this.i += 3; out.push({ label: null, name: b.v, e: this.expr() }) }
+      else if (a.t === 'id' && b?.v === '=' && b.t === 'op') { this.i += 2; out.push({ label: null, name: a.v, e: this.expr() }) }
+      else if (a.t === 'id' && b?.v === ':' && b.t === 'op') { this.i += 2; out.push({ label: a.v, name: null, e: this.expr() }) }
+      else if (a.t === 'id' && a.v === 'await') this.i++
+      else out.push({ label: null, name: null, e: this.expr() })
+    } catch {
+      // Strudel songs redefine a few things this already knows.
+      if (!this.ts.slice(start + 3, start + 7).some(t => t.v === 'register') || !/^(as|split|pickRestart)$/.test(b?.v ?? '')) this.skip()
+      while (this.i < this.ts.length && (this.i <= start || !this.ts[this.i].nl)) this.i++ }
   }
-  private product(): JS {
-    let a = this.chain()
-    while (this.is('*') || this.is('/') || this.is('%')) { const op = this.ts[this.i++].v; if (op === '*' && this.eat('*')) { this.chain(); a = { k: 'num', x: 1 }; continue } a = { k: 'bin', op, a, b: this.chain() } }
+  /** { lines }, or the single one after an if. */
+  private block(): Line[] {
+    const out: Line[] = []
+    if (!this.eat('{')) { this.line(out); return out }
+    while (this.i < this.ts.length && !this.eat('}')) this.line(out)
+    return out
+  }
+  /** (a, b) { … } after “function name”. */
+  private fn(): JS {
+    const params: string[] = []
+    if (!this.eat('(')) throw 0
+    while (!this.eat(')')) { const p = this.ts[this.i++]; if (p?.t !== 'id') throw 0; params.push(p.v); if (!this.eat(',') && !this.is(')')) throw 0 }
+    if (!this.is('{')) throw 0
+    return { k: 'fn', params, body: this.body() }
+  }
+  /** What a { … } function body gives back, as one expression: locals, ifs and returns. */
+  private body(): JS {
+    const open = this.i++
+    let depth = 1, close = this.i
+    for (; close < this.ts.length && depth; close++) { if (this.ts[close].v === '{') depth++; else if (this.ts[close].v === '}') depth-- }
+    type Step = { name?: string; e: JS; then?: Step[]; other?: Step[]; gives?: true }
+    const step = (): Step => {
+      while (this.eat(';'));
+      const a = this.ts[this.i]
+      if (a?.v === 'return') { this.i++; const e = this.expr(); this.eat(';'); return { e, gives: true } }
+      if (a?.v === 'if') {
+        this.i++
+        if (!this.eat('(')) throw 0
+        const e = this.expr()
+        if (!this.eat(')')) throw 0
+        const many = () => { if (!this.eat('{')) return [step()]; const got: Step[] = []; while (!this.eat('}')) { got.push(step()); this.eat(';') } return got }
+        const then = many(), other = this.ts[this.i]?.v === 'else' && this.ts[this.i++] ? many() : []
+        return { e, then, other }
+      }
+      const b = this.ts[this.i + 1], c = this.ts[this.i + 2]
+      if (/^(const|let|var)$/.test(a?.v ?? '') && b?.t === 'id' && c?.v === '=') { this.i += 3; const e = this.expr(); this.eat(';'); return { name: b.v, e } }
+      throw 0
+    }
+    const fold = (xs: Step[]): JS => {
+      const [x, ...rest] = xs
+      if (!x) throw 0
+      if (x.gives) return x.e
+      if (x.then) return { k: 'cond', c: x.e, a: fold([...x.then, ...rest]), b: fold([...x.other!, ...rest]) }
+      return { k: 'call', f: { k: 'fn', params: [x.name!], body: fold(rest) }, args: [x.e] }
+    }
+    try {
+      const steps: Step[] = []
+      while (!this.is('}') && this.i < this.ts.length) { steps.push(step()); while (this.eat(';')); }
+      const out = fold(steps)
+      this.i = close
+      return out
+    } catch {
+      // Something this can't follow. The last thing returned is the best guess.
+      let ret = -1
+      for (let i = open; i < close - 1; i++) if (this.ts[i].v === 'return') ret = i
+      if (ret < 0) { this.i = open; throw 0 }
+      this.i = ret + 1
+      const e = this.expr()
+      this.i = close
+      this.skip()
+      return e
+    }
+  }
+
+  private expr(): JS {
+    const c = this.binary(0)
+    if (!this.eat('?')) return c
+    const a = this.expr()
+    if (!this.eat(':')) throw 0
+    return { k: 'cond', c, a, b: this.expr() }
+  }
+  private static OPS = [['||'], ['&&'], ['==', '===', '!=', '!=='], ['<', '>', '<=', '>='], ['+', '-'], ['*', '/', '%']]
+  private binary(level: number): JS {
+    if (level === Reader.OPS.length) return this.chain()
+    let a = this.binary(level + 1)
+    while (Reader.OPS[level].some(o => this.is(o))) {
+      const op = this.ts[this.i++].v
+      if (op === '*' && this.eat('*')) { this.chain(); a = { k: 'num', x: 1 }; continue }
+      a = { k: 'bin', op, a, b: this.binary(level + 1) }
+    }
     return a
   }
   private chain(): JS {
@@ -80,11 +207,14 @@ class Reader {
     for (;;) {
       if (this.eat('.')) { const t = this.ts[this.i++]; if (t?.t !== 'id') throw 0; e = { k: 'dot', on: e, name: t.v } }
       else if (this.is('(')) { this.i++; e = { k: 'call', f: e, args: this.list(')') } }
+      // x[0]
+      else if (this.is('[') && !this.ts[this.i].nl && this.ts[this.i + 1]?.t === 'num' && this.ts[this.i + 2]?.v === ']') { e = { k: 'dot', on: e, name: `#${this.ts[this.i + 1].v}` }; this.i += 3 }
       // tag`text` is a call too.
       else if (this.ts[this.i]?.t === 'str' && !this.ts[this.i].nl && e.k === 'id') e = { k: 'call', f: e, args: [this.atom()] }
       else return e
     }
   }
+  private arrow(): JS { return this.is('{') ? this.body() : this.expr() }
   private list(close: string): JS[] {
     const out: JS[] = []
     while (!this.eat(close)) {
@@ -100,17 +230,18 @@ class Reader {
     if (t.t === 'str' || t.t === 'raw') { this.i++; return t.t === 'raw' ? { k: 'str', s: t.v, raw: true } : { k: 'str', s: t.v } }
     if (t.t === 'num') { this.i++; return { k: 'num', x: Number(t.v) } }
     if (this.eat('-')) return { k: 'bin', op: '-', a: { k: 'num', x: 0 }, b: this.chain() }
+    if (this.eat('!')) return { k: 'cond', c: this.chain(), a: { k: 'num', x: 0 }, b: { k: 'num', x: 1 } }
     if (this.eat('[')) return { k: 'arr', items: this.list(']') }
     if (t.t === 'id') {
       this.i++
       if (t.v === 'await' || t.v === 'new') return this.chain()
-      if (this.eat('=>')) return { k: 'fn', params: [t.v], body: this.expr() }
+      if (this.eat('=>')) return { k: 'fn', params: [t.v], body: this.arrow() }
       return { k: 'id', name: t.v }
     }
     if (this.eat('(')) {
       const from = this.i, params: string[] = []
       while (this.ts[this.i]?.t === 'id') { params.push(this.ts[this.i++].v); if (!this.eat(',')) break }
-      if (this.eat(')') && this.eat('=>')) return { k: 'fn', params, body: this.expr() }
+      if (this.eat(')') && this.eat('=>')) return { k: 'fn', params, body: this.arrow() }
       this.i = from
       const e = this.expr()
       if (!this.eat(')')) throw 0
@@ -133,7 +264,7 @@ class Reader {
 // ───────── mini-notation ─────────
 
 export type Mini =
-  | { k: 'leaf'; s: string } | { k: 'rest' } | { k: 'seq' | 'turn' | 'pick' | 'stack'; items: Mini[]; held?: Mini[] }
+  | { k: 'leaf'; s: string } | { k: 'rest' } | { k: 'seq' | 'turn' | 'pick' | 'stack'; items: Mini[]; held?: Mini[]; /** Written in its own [ ]. */ group?: true }
   | { k: 'rep'; n: number; of: Mini; by?: Mini; over?: boolean } | { k: 'long'; n: number; of: Mini } | { k: 'maybe'; p: number; of: Mini }
   | { k: 'euclid'; of: Mini; h: number; n: number; r: number; by?: Mini[] }
 
@@ -151,13 +282,6 @@ function mini(src: string, warn: (s: string) => void): Mini {
       if (src[i] === ',') { i++; layers.push([]); continue }
       if (src[i] === '|') { i++; choice = true; layers.push([]); continue }
       const row = layers.at(-1)!
-      if (src.startsWith('..', i)) {
-        i += 2; ws()
-        const a = row.at(-1), from = a?.k === 'leaf' ? Number(a.s) : NaN, to = number() ?? NaN
-        if (Number.isInteger(from) && Number.isInteger(to) && Math.abs(to - from) <= 64) for (let x = from; x !== to;) { x += Math.sign(to - from); row.push({ k: 'leaf', s: String(x) }) }
-        else warn(`the range in “${src}”`)
-        continue
-      }
       if (src[i] === '.' && /\s/.test(src[i + 1] ?? '') ) { i++; dots.push(row.length); continue }
       if (src[i] === '_') { i++; const p = row.pop(); if (p) row.push(p.k === 'long' ? { ...p, n: p.n + 1 } : { k: 'long', n: 2, of: p }); continue }
       const before = i, got = one()
@@ -168,16 +292,31 @@ function mini(src: string, warn: (s: string) => void): Mini {
     const rows = layers.map((items): Mini => (items.length === 1 && items[0].k !== 'long' ? items[0] : { k: 'seq', items }))
     return rows.length === 1 ? rows[0] : { k: choice ? 'pick' : 'stack', items: rows }
   }
-  const one = (): Mini[] | null => {
+  /** a .. b: every whole number from one to the other, in one step. Either end may take turns. */
+  const range = (from: Mini, to: Mini): Mini | null => {
+    const ends = (m: Mini) => (m.k === 'turn' ? m.items : [m]).map(x => (x.k === 'leaf' ? Number(x.s) : NaN))
+    const a = ends(from), b = ends(to), turns = lcm(a.length, b.length)
+    if (![...a, ...b].every(Number.isInteger) || turns > 32) return null
+    const bars = Array.from({ length: turns }, (_, t): Mini => {
+      const x = a[t % a.length], y = b[t % b.length], n = Math.min(64, Math.abs(y - x)) + 1
+      return { k: 'seq', items: Array.from({ length: n }, (_, i) => ({ k: 'leaf', s: String(x + i * Math.sign(y - x)) })) }
+    })
+    return turns === 1 ? bars[0] : { k: 'turn', items: bars }
+  }
+  const one = (bare = false): Mini[] | null => {
     let n: Mini
     const ch = src[i]
     if (ch === '~' || (ch === '-' && !/\d/.test(src[i + 1] ?? ''))) { i++; n = { k: 'rest' } }
-    else if (ch === '[') { i++; n = seq(']'); i++; if (n.k !== 'seq' && n.k !== 'stack') n = { k: 'seq', items: [n] } }
+    else if (ch === '[') { i++; n = seq(']'); i++; if (n.k !== 'seq' && n.k !== 'stack') n = { k: 'seq', items: [n] }; if (n.k === 'seq') n = { ...n, group: true } }
     else if (ch === '<') {
       i++
       const inner = seq('>')
       i++
-      const turn = (m: Mini): Mini => ({ k: 'turn', items: (m.k === 'seq' ? m.items : [m]).flatMap(x => (x.k === 'long' ? Array<Mini>(Math.min(64, Math.max(1, Math.round(x.n)))).fill(x.of) : [x])), ...(m.k === 'seq' && m.items.some(x => x.k === 'long') ? { held: m.items } : {}) })
+      // <a b> takes turns, but <[a b]> is [a b] every time.
+      const turn = (m: Mini): Mini => {
+        const each = m.k === 'seq' && !m.group ? m.items : null
+        return { k: 'turn', items: (each ?? [m]).flatMap(x => (x.k === 'long' ? Array<Mini>(Math.min(64, Math.max(1, Math.round(x.n)))).fill(x.of) : [x])), ...(each?.some(x => x.k === 'long') ? { held: each } : {}) }
+      }
       n = inner.k === 'stack' ? { k: 'stack', items: inner.items.map(turn) } : turn(inner)
     } else if (ch === '{') {
       i++
@@ -195,7 +334,8 @@ function mini(src: string, warn: (s: string) => void): Mini {
       }
       n = rows.length === 1 ? lap(rows[0]) : { k: 'stack', items: rows.map(lap) }
     } else {
-      const m = /^-?(?:\.(?=\d))?[A-Za-z0-9#^+][\w#^.:+-]*/.exec(src.slice(i))
+      // In “0..<4 5>” and “0 ..7” the dots aren't part of the number.
+      const m = /^-?\d+(?=\.\.)/.exec(src.slice(i)) ?? /^-?(?:\.(?=\d))?[A-Za-z0-9#^+][\w#^.:+-]*/.exec(src.slice(i))
       if (!m) return null
       i += m[0].length
       n = { k: 'leaf', s: m[0] }
@@ -203,7 +343,16 @@ function mini(src: string, warn: (s: string) => void): Mini {
       if (m[0].endsWith(':') && /[<[]/.test(src[i] ?? '')) { const rest = one()?.[0]; if (rest) n = mapLeaves(rest, s => ({ k: 'leaf', s: m[0] + s })) }
     }
     const out = [n]
+    if (bare) return out
     for (;;) {
+      const dots = /^\s*\.\.(?!\.)\s*/.exec(src.slice(i))
+      if (dots) {
+        i += dots[0].length
+        const to = one(true)?.[0], got = to && range(out[0], to)
+        if (got) out[0] = got
+        else warn(`the range in “${src}”`)
+        continue
+      }
       const c = src[i]
       if (c === '*' || c === '/') {
         i++
@@ -283,6 +432,8 @@ function grid(m: Mini): Mini {
 /** Mini-notation → the inside of [ ]. */
 function steps(m: Mini, warn: (s: string) => void): string {
   m = unroll(m)
+  // The same group every bar is just the group.
+  if (m.k === 'turn' && m.items.length === 1 && m.items[0].k === 'seq') m = m.items[0]
   const part = (m: Mini): string => {
     if (silent(m)) return '.'
     switch (m.k) {
@@ -416,6 +567,57 @@ function json(e: JS): unknown {
   return e.k === 'str' ? e.s : e.k === 'num' ? e.x : e.k === 'arr' ? e.items.map(json) : e.k === 'obj' ? Object.fromEntries(e.items.map(([k, v]) => [k, json(v)])) : null
 }
 
+/** A constant: what an if or a ?: asks about. null if it can't be told here. */
+export function constant(e: JS, vars: Map<string, JS>, deep = 0): number | string | null {
+  const go = (x: JS) => constant(x, vars, deep + 1)
+  if (deep > 40) return null
+  switch (e.k) {
+    case 'num': return e.x
+    case 'str': return e.s
+    case 'id': return e.name === 'true' ? 1 : e.name === 'false' ? 0 : vars.has(e.name) ? go(vars.get(e.name)!) : null
+    case 'cond': { const c = go(e.c); return c === null ? null : go(c ? e.a : e.b) }
+    case 'bin': {
+      const a = go(e.a)
+      if (e.op === '||') return a ? a : go(e.b)
+      if (e.op === '&&') return a === null || !a ? a : go(e.b)
+      const b = go(e.b)
+      return a === null || b === null ? null : operate(e.op, a, b)
+    }
+    default: return null
+  }
+}
+export function operate(op: string, a: number | string, b: number | string): number | string {
+  const x = Number(a), y = Number(b)
+  switch (op) {
+    case '+': return typeof a === 'string' || typeof b === 'string' ? `${a}${b}` : x + y
+    case '-': return x - y
+    case '*': return x * y
+    case '/': return x / y
+    case '%': return x % y
+    case '==': case '===': return +(a === b)
+    case '!=': case '!==': return +(a !== b)
+    case '<': return +(x < y)
+    case '>': return +(x > y)
+    case '<=': return +(x <= y)
+    default: return +(x >= y)
+  }
+}
+/** x = x.gain(2) means the x from before. */
+function swap(e: JS, name: string, was: JS): JS {
+  const go = (x: JS) => swap(x, name, was)
+  switch (e.k) {
+    case 'id': return e.name === name ? was : e
+    case 'call': return { ...e, f: go(e.f), args: e.args.map(go) }
+    case 'dot': return { ...e, on: go(e.on) }
+    case 'bin': return { ...e, a: go(e.a), b: go(e.b) }
+    case 'cond': return { ...e, c: go(e.c), a: go(e.a), b: go(e.b) }
+    case 'arr': return { ...e, items: e.items.map(go) }
+    case 'obj': return { ...e, items: e.items.map(([k, v]): [string, JS] => [k, go(v)]) }
+    case 'fn': return e.params.includes(name) ? e : { ...e, body: go(e.body) }
+    default: return e
+  }
+}
+
 /** Long chains go on lines of their own. */
 function wrapped(head: string, tail: string): string {
   if (head.length - head.lastIndexOf('\n') + tail.length < 90) return head + tail
@@ -454,7 +656,7 @@ class Translator {
     if (e.k === 'num') return e.x
     if (e.k === 'str' && /^-?[\d.]+$/.test(e.s.trim())) return Number(e.s)
     if (e.k === 'id' && this.vars.has(e.name)) return this.num(this.vars.get(e.name)!)
-    if (e.k === 'bin') { const a = this.num(e.a), b = this.num(e.b); return a === null || b === null ? null : e.op === '+' ? a + b : e.op === '-' ? a - b : e.op === '*' ? a * b : a / b }
+    if (e.k === 'bin' || e.k === 'cond') { const v = constant(e, this.vars); return typeof v === 'number' ? v : null }
     return null
   }
   private show = (x: number) => String(Number(x.toFixed(4)))
@@ -520,6 +722,10 @@ class Translator {
       case 'delaytime': case 'delayt': case 'dt': return one('echotime', x => x * this.cps)
       case 'shape': case 'distort': case 'dist': case 'drive': return one('drive', x => Math.min(1, name === 'shape' ? x : x / 4))
       case 'speed': return one('up', x => Math.round(12 * Math.log2(Math.abs(x) || 1)))
+      // One part's own tempo, against the tempo of the whole.
+      case 'cpm': { const x = this.num(a), by = x === null || x <= 0 ? null : x / 60 / this.cps; return by === null ? null : Math.abs(by - 1) < 1e-6 ? [] : [`.fast(${this.show(by)})`] }
+      case 'roomsize': case 'rsize': return one('reverb', clamp(0, 1))
+      case 'detune': return one('up', x => x / 100)
       case 'early': return one('shift', x => -x)
       case 'degradeBy': return one('chance', x => 1 - x)
       case 'degrade': return ['.chance(0.5)']
@@ -559,7 +765,26 @@ class Translator {
 
   // ── voices ──
 
-  resolve(e: JS): JS { if (!e) return { k: 'none' }; return e.k === 'id' && this.vars.has(e.name) ? this.resolve(this.vars.get(e.name)!) : e }
+  resolve(e: JS): JS {
+    if (!e) return { k: 'none' }
+    if (e.k === 'id' && this.vars.has(e.name)) return this.resolve(this.vars.get(e.name)!)
+    if (e.k === 'cond') { const c = constant(e.c, this.vars); return c === null ? e : this.resolve(c ? e.a : e.b) }
+    if (e.k === 'call' && e.f.k === 'id') {
+      const fn = this.vars.get(e.f.name)
+      if (fn?.k === 'fn' && fn.params.length === e.args.length) {
+        const args = e.args.map(a => this.resolve(a)), replace = (x: JS): JS => {
+          if (x.k === 'id') { const i = fn.params.indexOf(x.name); return i < 0 ? this.resolve(x) : args[i] }
+          if (x.k === 'call') return { ...x, f: replace(x.f), args: x.args.map(replace) }
+          if (x.k === 'dot') return { ...x, on: replace(x.on) }
+          if (x.k === 'bin') return { ...x, a: replace(x.a), b: replace(x.b) }
+          if (x.k === 'arr') return { ...x, items: x.items.map(replace) }
+          return x
+        }
+        return this.resolve(replace(fn.body))
+      }
+    }
+    return e
+  }
 
   /** Follow a chain down to what it plays. One expression can hold several voices. */
   voices(e: JS): Voice[] {
@@ -702,6 +927,7 @@ class Translator {
     name = name.split(':')[0]
     const clean = name.toLowerCase().replace(/^gm_/, '').replace(/^(tr)?_?(808|909|707|606)_?(?=[a-z])(?!bass|sub)/, ''), drum = DRUMS[clean] ?? DRUMS[clean.replace(/\d+$/, '')] ?? DRUMS[clean.split('_').at(-1)!]
     if (drum) return drum
+    if (/^(sqr|squarewave)$/.test(clean)) return 'square'
     for (const [re, to] of TUNED) if (re.test(clean)) return to
     if (SOUNDS[clean]) return clean
     this.warn(`the sound “${name}” (used keys)`)
@@ -797,7 +1023,7 @@ class Translator {
     const quietly = <T>(f: () => T): [T, Set<string>] => { this.notes = new Set(); const x = f(), said = this.notes; this.notes = mine; return [x, said] }
     const say = (s: Set<string>) => s.forEach(this.warn)
     const { key } = this, head = [...this.head]
-    const ear = new Hearing({ warn: this.warn, mini: s => mini(s, w => { if (!/^a changing (speed|rhythm)/.test(w)) this.warn(w) }), vars: this.vars, loose: s => this.owns(s), effect: (n, a) => this.effect(n, a)?.filter(t => t !== '.up(0)') ?? null }), [heard, heardNotes] = quietly(() => ear.listen(e, 128))
+    const ear = new Hearing({ warn: this.warn, mini: s => mini(s, w => { if (!/^a changing (speed|rhythm)/.test(w)) this.warn(w) }), vars: this.vars, cps: () => this.cps, loose: s => this.owns(s), effect: (n, a) => this.effect(n, a)?.filter(t => t !== '.up(0)') ?? null }), [heard, heardNotes] = quietly(() => ear.listen(e, 128))
     // Choose recordings by the notes in the middle of what they play.
     const notes = new Map<string, V[]>()
     for (const { v } of heard ?? []) if (v.note !== undefined && this.owns(nameOf(v))) notes.set(nameOf(v), [...(notes.get(nameOf(v)) ?? []), v])
@@ -854,7 +1080,8 @@ class Translator {
     }
     // Of “a | b” only one plays, so all we can ask is that nothing new appears.
     if (heard.some(h => h.v.pick)) return ours.size > 0 && [...ours.keys()].every(k => theirs.has(k))
-    return theirs.size === ours.size && [...theirs].every(([k, d]) => { const o = ours.get(k); return o !== undefined && (d === 0 || Math.abs(o - d) < 0.02 * Math.max(1, d)) })
+    // Nothing against nothing proves nothing: the part comes in later than we looked.
+    return theirs.size > 0 && theirs.size === ours.size && [...theirs].every(([k, d]) => { const o = ours.get(k); return o !== undefined && (d === 0 || Math.abs(o - d) < 0.02 * Math.max(1, d)) })
   }
 
   /** Long patterns that several lines play are written once, with a name. */
@@ -864,21 +1091,46 @@ class Translator {
     return code.replace(long, (all, s: string) => (seen.get(plain(s))! > 1 || this.tunes.has(plain(s)) ? `(${this.tune(plain(s))})` : all))
   }
 
+  /** setcps(…) and friends, as cycles a second. */
+  private setTempo(e: JS): boolean {
+    if (e.k !== 'call' || e.f.k !== 'id' || !/^(setcpm|setcps|setCpm|setCps|cpm|cps)$/.test(e.f.name)) return false
+    const x = e.args[0] && this.num(e.args[0])
+    if (x && x > 0) this.cps = /cps/i.test(e.f.name) ? x : x / 60
+    else if (e.args[0]) this.warn('a tempo that changes')
+    return true
+  }
+
+  /** Take the ifs apart and remember what the names stand for. What's left is what plays. */
+  private settle(lines: Line[], out: Line[]) {
+    for (const l of lines) {
+      if (l.then) {
+        const q = constant(l.e, this.vars)
+        if (q === null) this.warn('an if I couldn’t answer (took the first branch)')
+        this.settle(q === null || q ? l.then : l.other!, out)
+        continue
+      }
+      // register('wub', x => …) adds a method of that name.
+      const reg = l.e.k === 'call' && l.e.f.k === 'id' && l.e.f.name === 'register' && l.e.args[0]?.k === 'str' && l.e.args[1]?.k === 'fn' ? l.e.args : null
+      if (reg) this.vars.set((reg[0] as { s: string }).s, reg[1])
+      else if (l.name) { const was = this.vars.get(l.name); this.vars.set(l.name, was ? swap(l.e, l.name, was) : l.e) }
+      else out.push(l)
+    }
+  }
+
   run(src: string): Imported {
-    const lines = new Reader(src).lines(() => this.warn('a line I couldn’t read'))
+    const lines: Line[] = []
+    this.settle(new Reader(src).lines(() => this.warn('a line I couldn’t read')), lines)
     const body: string[] = [], scenes: string[] = []
-    let tempo = 120
+    // The tempo comes first: a part's own .cpm(…) is measured against it.
+    const set = lines.filter(l => this.setTempo(l.e)).length
+    if (!set) {
+      const own = (e: JS): number | null => (e.k === 'call' ? (e.f.k === 'dot' && e.f.name === 'cpm' && e.args[0] ? this.num(e.args[0]) : own(e.f)) : e.k === 'dot' ? own(e.on) : null)
+      const x = lines.map(l => own(l.e)).find(x => x !== null && x! > 0)
+      if (x) this.cps = x / 60
+    }
     const line = (l: Line) => {
       let e = l.e
-      // register('wub', x => …) adds a method of that name.
-      const reg = e.k === 'call' && e.f.k === 'id' && e.f.name === 'register' && e.args[0]?.k === 'str' && e.args[1]?.k === 'fn' ? e.args : null
-      if (reg) { this.vars.set((reg[0] as { s: string }).s, reg[1]); return }
-      if (l.name) { this.vars.set(l.name, e); return }
-      if (e.k === 'call' && e.f.k === 'id' && /^(setcpm|setcps|setCpm|setCps)$/.test(e.f.name)) {
-        const x = this.num(e.args[0])
-        if (x) { this.cps = /cps/i.test(e.f.name) ? x : x / 60; tempo = Math.round(this.cps * 240 * 100) / 100 }
-        return
-      }
+      if (this.setTempo(e)) return
       if (e.k === 'call' && e.f.k === 'id' && /^(samples|aliasBank|soundAlias)$/.test(e.f.name)) {
         const what = e.f.name === 'samples' && e.args[0] ? json(this.resolve(e.args[0])) : null, base = e.args[1] ? json(this.resolve(e.args[1])) : ''
         if (typeof what === 'string' || (what && typeof what === 'object' && !Array.isArray(what))) this.sources.push({ what: what as Source['what'], base: typeof base === 'string' ? base : '' })
@@ -895,7 +1147,7 @@ class Translator {
         if (order.length > seen.size) scenes.unshift(`song(${order.join(', ')})`)
         return
       }
-      if (e.k === 'call' && e.f.k === 'id' && /^(useRNG|setVoicingRange|loadOrc|loadCsound|initHydra|all|each|hush)$/.test(e.f.name)) return
+      if (e.k === 'call' && e.f.k === 'id' && /^(useRNG|setVoicingRange|setDefaultVoicings|setGainCurve|setMaxPolyphony|loadOrc|loadCsound|initHydra|all|each|hush)$/.test(e.f.name)) return
       for (const f of whole) e = { k: 'call', f: { k: 'dot', on: e, name: 'apply' }, args: [f] }
       const out = this.apart(e).flatMap(p => this.part(p, l.label?.startsWith('_') ? '.mute' : ''))
       if (!out.length) return
@@ -903,9 +1155,10 @@ class Translator {
       body.push(out.join('\n'))
     }
     // all(f) and each(f) change every part, wherever they were written.
-    const whole = lines.filter(l => !l.name && l.e.k === 'call' && l.e.f.k === 'id' && /^(all|each)$/.test(l.e.f.name)).map(l => (l.e as Extract<JS, { k: 'call' }>).args[0])
+    const whole = lines.filter(l => l.e.k === 'call' && l.e.f.k === 'id' && /^(all|each)$/.test(l.e.f.name)).map(l => (l.e as Extract<JS, { k: 'call' }>).args[0])
     for (const l of lines) try { line(l) } catch { this.warn('a line I couldn’t read') }
     if (!body.length && !scenes.length) return { code: '', notes: [...this.notes], sources: this.sources, wants: [] }
+    let tempo = Math.round(this.cps * 240 * 100) / 100
     if (tempo < 20 || tempo > 400) this.warn(`a tempo of ${tempo} (the limits are 20 and 400)`)
     tempo = Math.min(400, Math.max(20, tempo))
     const rest = this.share([...body, ...scenes].join('\n\n')), tunes = [...this.tunes.values()].filter(t => new RegExp(`\\b${t.slice(0, t.indexOf(' '))}\\b`).test(rest))
@@ -916,4 +1169,4 @@ class Translator {
 }
 
 export const fromStrudel = (src: string, opts: Options = {}): Imported => new Translator(opts).run(src)
-export const looksLikeStrudel = (s: string) => /\b(s|sound|note|n|chord)\(\s*["'`]|\bsetcp[ms]\(|^\s*_?\$:/m.test(s)
+export const looksLikeStrudel = (s: string) => /\b(s|sound|note|n|chord)\(\s*["'`]|\bsetcp[ms]\(|^\s*_?\$:/m.test(s) || /^https?:\/\/(?:www\.)?strudel\.(?:cc|tidalcycles\.org)(?:[/?#]|$)/i.test(s.trim())

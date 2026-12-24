@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fromStrudel } from '../src/strudel.ts'
+import { fromStrudel, strudelSource } from '../src/strudel.ts'
 import { Program } from '../src/lang/run.ts'
 
 const port = (src: string) => {
@@ -152,4 +152,58 @@ test('what repeats is said once', () => {
   assert.match(port('note("a*2.05")').code, /\[a3\]\.fast\(2\.05\)/)
   assert.match(port('note("<c3 f3 g3 c3>").struct("x(5,8)").add(note("0"))').code, /\[c3 \| f3 \| g3 \| c3\]\.rhythm\[/)
   assert.match(port('note("c3 e3 g3 [e3 d3]").add(note("<0 5 7 0>/4")).clip("<.5 1 2 1.5>/8")').code, /\.up\(turn\(0, 5, 7, 0\) over 16\)\.length\(turn\(0\.5, 1, 2, 1\.5\) over 32\)/)
+})
+
+/** Every note of the first so many bars, as “bar:midi” or “bar:sound”. */
+const heard = (p: Program, bars: number) => Array.from({ length: bars }, (_, b) => p.bar(b).notes.map(n => `${+n.t.toFixed(3)}:${n.midi ?? n.sound}`).sort()).flat()
+const same = (a: string, b: string, bars = 8) => assert.deepEqual(heard(port(a).p, bars), heard(port(b).p, bars), port(a).code)
+
+test('a range is one step, and what follows applies to all of it', () => {
+  same('note("c3 60..63 c3")', 'note("c3 [60 61 62 63] c3")')
+  same('note("<48 0..2@3>".add(0))', 'note("<48 0 1 2>")', 4)
+  same('note("60 ..63/2")', 'note("[60 61 62 63]/2")')
+})
+test('<[a b]> is [a b] every bar, not a and b by turns', () => same('note("<[c3 e3 g3]>")', 'note("c3 e3 g3")'))
+test('functions with bodies, ifs and reassignment', () => {
+  const src = (mute: boolean) => `
+    const mute = ${mute}
+    let beat = s("bd*2")
+    if (!mute) { beat = beat.fast(2) } else { beat = s("sd") }
+    function voice(x) {
+      if (mute) return note(x).gain(0)
+      const y = note(x)
+      return y.s("square")
+    }
+    stack(beat, voice("c3 e3"))`
+  assert.equal(times(port(src(false)).p, 'kick').length, 4)
+  assert.equal(port(src(false)).p.bar(0).notes.filter(n => n.sound === 'square').length, 2)
+  assert.deepEqual(port(src(true)).p.bar(0).notes.map(n => n.sound), ['snare'])
+})
+test('pickRestart, pickOut and pick choose sections', () => {
+  same('"<a@2 b>".pickRestart({a: "<c3 d3>", b: "e3"}).note()', 'note("<c3 d3 e3>")', 6)
+  same('s("<0 1>".pick(["bd*2", "sd"]))', 's("<[bd bd] sd>")')
+  same('const t = {x: "c3", y: "e3"}\n"x y".pickOut(t).note()', 'note("c3 e3")')
+})
+test('a part that only comes in after bar 34 is still translated', () => {
+  const { p } = port('"<~@40 0@8>".pick([s("bd*4")])')
+  assert.equal(times(p, 'kick', 39).length, 0)
+  assert.equal(times(p, 'kick', 40).length, 4)
+})
+test('numbers and note names mean the same as in Strudel around .scale(…)', () => {
+  same('note("0 1 2").scale("E4:minor")', 'note("e4 f#4 g4")')
+  same('n("0 1b 2#").scale("C4:major")', 'note("c4 db4 f4")')
+})
+test('a part with its own .cpm(…) sets the tempo, and others are measured against it', () => {
+  assert.equal(port('s("bd*4").cpm(30)').p.bar(0).tempo, 120)
+  assert.equal(times(port('setcps(1)\n$: s("bd*4").cpm(120)\n$: s("sd")').p, 'kick').length, 8)
+})
+
+test('share links are opened', async () => {
+  const code = 's("bd*4") // ü'
+  const long = `https://strudel.cc/#${encodeURIComponent(Buffer.from(code).toString('base64'))}`
+  assert.equal(await strudelSource(long), code)
+  assert.equal(await strudelSource(` ${code} `), code)
+  const read = (async () => new Response(JSON.stringify([{ code }]))) as typeof fetch
+  assert.equal(await strudelSource('https://strudel.cc/?abcdefghijkl', read), code)
+  await assert.rejects(strudelSource('https://example.com/#abc'), /strudel\.cc link|Strudel link/)
 })

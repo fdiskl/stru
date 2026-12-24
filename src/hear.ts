@@ -6,7 +6,7 @@
 // keeps its whole length and the part of it that was asked for, so slicing a
 // pattern never invents a new start.
 import { mod, noteName, parseChord, SCALES } from './lang/theory.ts'
-import type { JS, Mini } from './strudel.ts'
+import { constant, operate, type JS, type Mini } from './strudel.ts'
 
 export type V = {
   /** A plain value, before note(), n() or s() says what it means. */
@@ -20,6 +20,8 @@ export type V = {
   /** The recording is sped up or slowed down to last this many bars. */
   bars?: number
   note?: number; n?: number; s?: string; chord?: string; up?: number
+  /** The note was written as a bare number, which a later .scale(…) counts as a step. */
+  bare?: string
   gain?: number; vel?: number; clip?: number; chance?: number
   /** It stays loud after the first moment, so .decay(…) doesn't silence it. */
   held?: boolean
@@ -151,6 +153,8 @@ export function parseScale(s: string): V['scale'] | null {
   const steps = m && allScales[m[4].replace(/[:_]/g, ' ').toLowerCase()]
   return m && steps ? { root: midi(m[1] + m[2] + (m[3] ?? '3'))!, steps } : null
 }
+/** How far the #s and bs after a step move it. */
+const sharps = (s: string) => [...s].reduce((n, c) => n + (c === '#' || c === 's' ? 1 : c === 'b' || c === 'f' ? -1 : 0), 0)
 const inScale = (s: NonNullable<V['scale']>, i: number) => s.root + s.steps[mod(i, s.steps.length)] + 12 * Math.floor(i / s.steps.length)
 /** Strudel writes C^7 and C-7; here it is Cmaj7 and Cm7. */
 export function chordName(s: string): { name: string; exact: boolean } | null {
@@ -168,7 +172,8 @@ function chordTone(chord: string, i: number): number | null {
 // ───────── running the JavaScript ─────────
 
 type Fn = (...a: Val[]) => Val
-type Val = Pat | number | string | Fn | Val[] | null
+type Val = Pat | number | string | Fn | Val[] | Table | null
+type Table = { [name: string]: Val }
 
 export type Helper = {
   warn: (s: string) => void
@@ -176,6 +181,8 @@ export type Helper = {
   vars: Map<string, JS>
   /** A recording that can be cut up and stretched. */
   loose: (sound: string) => boolean
+  /** The tempo of the whole program, in cycles a second. */
+  cps: () => number
   /** What an effect is called here, as text, or null if there's nothing like it. */
   effect: (name: string, args: JS[]) => string[] | null
 }
@@ -187,6 +194,8 @@ const SIGNALS: Record<string, (t: number) => number> = {
 }
 const INTERVALS: Record<string, number> = { '1P': 0, '2m': 1, '2M': 2, '3m': 3, '3M': 4, '4P': 5, '5P': 7, '6m': 8, '6M': 9, '7m': 10, '7M': 11, '8P': 12 }
 const interval = (s: string): number | undefined => (s.startsWith('-') && INTERVALS[s.slice(1)] !== undefined ? -INTERVALS[s.slice(1)] : INTERVALS[s])
+/** The ways Strudel has of letting one pattern choose between others. */
+const PICKS = /^(pick|pickmod|pickOut|pickmodOut|pickRestart|pickmodRestart|pickReset|pickmodReset|inhabit|pickSqueeze|inhabitmod|squeeze)$/
 /** These change nothing we can hear, or nothing we can copy but don't need to. */
 const NOTHING = /^(orbit|o|color|_?pianoroll|_?punchcard|spiral|analyze|fft|markcss|tag|log|p|theme|fontFamily|compressor|dict|anchor|mode|voicings?|offset|cut|out|i|release|colour|setVoicingRange|q\d*|d\d+)$/
 
@@ -229,6 +238,11 @@ export class Hearing {
 
   run(e: JS, env: Map<string, Val> = new Map(), arg = false): Val {
     const go = (x: JS) => this.run(x, env, arg)
+    if (++this.depth > 200) throw new TooBig()
+    try { return this.eval(e, env, arg, go) } finally { this.depth-- }
+  }
+  private depth = 0
+  private eval(e: JS, env: Map<string, Val>, arg: boolean, go: (x: JS) => Val): Val {
     switch (e.k) {
       case 'num': return e.x
       case 'str': return e.raw ? e.s : this.mini(this.h.mini(e.s), arg)
@@ -236,11 +250,20 @@ export class Hearing {
       case 'fn': return (...a) => this.run(e.body, new Map([...env, ...e.params.map((p, i): [string, Val] => [p, a[i] ?? null])]), arg)
       case 'bin': {
         const a = go(e.a), b = go(e.b)
-        if (typeof a === 'number' && typeof b === 'number') return e.op === '+' ? a + b : e.op === '-' ? a - b : e.op === '*' ? a * b : e.op === '%' ? a % b : a / b
+        const value = (x: Val) => (typeof x === 'number' || typeof x === 'string' ? x : null), x = value(a) ?? value(this.fixed(e.a, env)), y = value(b) ?? value(this.fixed(e.b, env))
+        if (e.op === '||') return x || x === 0 ? (x ? a : b) : a
+        if (e.op === '&&') return x ? b : a
+        if (x !== null && y !== null) return operate(e.op, x, y)
         throw new Error('arithmetic on patterns')
+      }
+      case 'cond': {
+        const c = this.fixed(e.c, env)
+        if (c === null) this.h.warn('an if I couldn’t answer (took the first branch)')
+        return go(c === null || c ? e.a : e.b)
       }
       case 'id': {
         if (env.has(e.name)) return env.get(e.name) ?? null
+        if (e.name === 'true' || e.name === 'false') return +(e.name === 'true')
         const v = this.h.vars.get(e.name)
         if (v) return this.run(v, new Map(), arg)
         if (e.name === 'silence' || e.name === 'undefined') return silence
@@ -249,8 +272,9 @@ export class Hearing {
         if (/^[a-g][bs]?\d$/.test(e.name)) return pure(plain(e.name))
         return (...a) => { const p = a.at(-1); if (!(p instanceof Pat)) throw new Error(e.name); return this.method(p, e.name, a.slice(0, -1), []) }
       }
-      case 'none': case 'obj': return null
-      case 'dot': if (e.on.k === 'id' && e.on.name === 'Math') { const f = (Math as unknown as Record<string, unknown>)[e.name]; return typeof f === 'function' ? (...a) => (f as (...n: unknown[]) => number)(...a) : (f as number) } return go({ k: 'call', f: e, args: [] })
+      case 'none': return null
+      case 'obj': return Object.fromEntries(e.items.map(([k, v]) => [k, go(v)]))
+      case 'dot': if (e.name[0] === '#') { const list = go(e.on); return Array.isArray(list) ? list[Number(e.name.slice(1))] ?? null : null } if (e.on.k === 'id' && e.on.name === 'Math') { const f = (Math as unknown as Record<string, unknown>)[e.name]; return typeof f === 'function' ? (...a) => (f as (...n: unknown[]) => number)(...a) : (f as number) } return go({ k: 'call', f: e, args: [] })
       case 'call': break
     }
     const { f, args } = e
@@ -262,12 +286,12 @@ export class Hearing {
         return f.name === 'out' ? both(b, a, (y, x) => combine(x, y, op)) : both(a, b, (x, y) => combine(x, y, op))
       }
       const on = go(f.on)
-      if (f.name === 'pick' && on instanceof Pat) return this.call('pick', [on, ...args.map(go)]) ?? null
+      if (PICKS.test(f.name) && on instanceof Pat) return this.choose(f.name, on, this.run(args[0], env))
       if (typeof on === 'function') return (...a) => { const p = (on as Fn)(...a); return this.method(this.pat(p), f.name, this.args(f.name, args, env), args) }
       return this.method(this.pat(on), f.name, this.args(f.name, args, env), args)
     }
     if (f.k === 'id' && !env.has(f.name) && !this.h.vars.has(f.name)) {
-      const made = this.call(f.name, /^(s|sound|note|n|chord|freq|stack|cat|slowcat|seq|sequence|fastcat|layer|polyrhythm|pr|timeCat|timecat|stepcat|arrange|pick|run|irand|mini|m|reify|pure|polymeter|pm|chooseCycles|randcat)$/.test(f.name) ? args.map(go) : [])
+      const made = this.call(f.name, /^(s|sound|note|n|chord|freq|stack|cat|slowcat|seq|sequence|fastcat|layer|polyrhythm|pr|timeCat|timecat|stepcat|arrange|pick|run|irand|mini|m|reify|pure|polymeter|pm|chooseCycles|randcat|s_polymeter|polymeterSteps)$/.test(f.name) ? args.map(go) : [])
       if (made !== undefined) return made
       // fast(2) on its own is a function waiting for a pattern.
       return p => { if (!(p instanceof Pat)) throw new Error(f.name); return this.method(p, f.name, this.args(f.name, args, env), args) }
@@ -276,8 +300,14 @@ export class Hearing {
     if (typeof g !== 'function') throw new Error('not a function')
     return g(...args.map(go))
   }
+  /** The plain value of an expression, if it has one: a number, a name. */
+  private fixed(e: JS, env: Map<string, Val>): number | string | null {
+    const known = new Map(this.h.vars)
+    for (const [k, v] of env) if (typeof v === 'number' || typeof v === 'string') known.set(k, typeof v === 'number' ? { k: 'num', x: v } : { k: 'str', s: v })
+    return constant(e, known)
+  }
   private args(name: string, args: JS[], env: Map<string, Val>): Val[] {
-    if (/^(stack|layer|superimpose|apply|off|jux|juxBy|echoWith|stutWith|every|firstOf|lastOf|when|sometimes\w*|some\w*|often|rarely|always|never|almost\w+|within|inside|outside|chunk\w*)$/.test(name)) return args.map(a => this.run(a, env, a.k === 'str' && name !== 'stack'))
+    if (/^(set|stack|layer|pick\w*|inhabit|squeeze|superimpose|apply|off|jux|juxBy|echoWith|stutWith|every|firstOf|lastOf|when|sometimes\w*|some\w*|often|rarely|always|never|almost\w+|within|inside|outside|chunk\w*)$/.test(name)) return args.map(a => this.run(a, env, a.k === 'str' && name !== 'stack'))
     return args.map(a => { try { return this.run(a, env, true) } catch { return null } })
   }
 
@@ -286,6 +316,7 @@ export class Hearing {
     switch (name) {
       case 's': case 'sound': case 'note': case 'n': case 'chord': case 'freq': return a.length ? as(a.length > 1 ? fastcat(ps()) : this.pat(a[0]), name) : undefined
       case 'stack': case 'polyrhythm': case 'pr': case 'polymeter': case 'pm': return stack(ps())
+      case 's_polymeter': case 'polymeterSteps': this.h.warn('polymeter by steps (each part keeps its own speed)'); return stack(ps())
       case 'cat': case 'slowcat': return slowcat(ps())
       case 'seq': case 'sequence': case 'fastcat': return fastcat(ps())
       case 'chooseCycles': case 'randcat': this.h.warn('a random choice (they take turns)'); return slowcat(ps())
@@ -297,13 +328,39 @@ export class Hearing {
       }
       case 'run': return join(this.pat(a[0]), v => fastcat(Array.from({ length: Math.min(64, amount(v)) }, (_, i) => pure(plain(i)))))
       case 'irand': this.random = true; this.h.warn('random values (one fixed roll of them)'); return signal(t => Math.floor(roll(t) * Number(a[0])))
-      case 'pick': {
-        const [by, list] = Array.isArray(a[0]) ? [a[1], a[0]] : [a[0], a[1]]
-        if (!Array.isArray(list)) throw new Error('pick')
-        return join(this.pat(by), v => this.pat(list[Math.min(list.length - 1, Math.max(0, Math.round(amount(v))))]))
+      case 'pick': case 'pickmod': case 'pickOut': case 'pickRestart': case 'pickReset': case 'pickmodRestart': case 'pickmodOut': case 'inhabit': case 'squeeze': {
+        // pick(list, by) and pick(by, list) both work.
+        const table = (x: Val) => x !== null && typeof x === 'object' && !(x instanceof Pat)
+        const [by, list] = table(a[0]) ? [a[1], a[0]] : [a[0], a[1]]
+        return this.choose(name, this.pat(by), list)
       }
     }
     return undefined
+  }
+
+  /**
+   * The pattern “by” says which of a list (or table) is heard. They differ in
+   * whose rhythm is kept and whether the chosen one starts over.
+   */
+  private choose(name: string, by: Pat, list: Val): Pat {
+    if (list === null || typeof list !== 'object' || list instanceof Pat) throw new Error(name)
+    const many = Object.keys(list).length, made = new Map<string, Pat | null>()
+    const find = (v: V): Pat | null => {
+      let key = String(v.x)
+      if (Array.isArray(list)) { const i = Math.round(amount(v)); key = String(/mod/.test(name) ? mod(i, many) : Math.min(many - 1, Math.max(0, i))) }
+      if (!made.has(key)) { const x = (list as Table)[key]; made.set(key, x === undefined || x === null ? null : this.pat(x, false)) }
+      return made.get(key)!
+    }
+    const squeeze = /squeeze|inhabit/i.test(name), own = /Out$/.test(name), again = /Restart$|Reset$/.test(name)
+    return new Pat((qb, qe) => by.q(qb, qe).flatMap(o => {
+      const got = find(o.v)
+      if (!got) return []
+      const moved = squeeze ? retime(got, t => (t - o.b) / (o.e - o.b) + fl(o.b), t => o.b + (t - fl(o.b)) * (o.e - o.b)) : /Restart$/.test(name) ? late(got, o.b) : /Reset$/.test(name) ? late(got, o.b - fl(o.b)) : got
+      // pickOut keeps the chooser's rhythm; the others keep the chosen pattern's.
+      const out = own ? moved.q(o.b, o.e).flatMap(h => { const at = overlap(o, h); return at ? [{ ...o, ...at, v: h.v }] : [] }) : moved.q(o.pb, o.pe)
+      // A restarted pattern is a new one each time, so its notes start where it does.
+      return (again && !o.loose ? out.filter(h => h.b >= o.b - E) : out).map(h => ({ ...h, v: o.v.from ? via(h.v, o.v.from) : h.v }))
+    }))
   }
 
   /** p.name(args). Anything unknown is noted and skipped. */
@@ -323,7 +380,26 @@ export class Hearing {
     }
 
     switch (name) {
-      case 's': case 'sound': case 'note': case 'n': case 'chord': case 'freq': return a.length && a[0] !== null ? both(p, as(this.pat(a[0]), name), (x, y) => { const { x: _, fx, ...rest } = y; const { x: _x, ...old } = x; return { ...old, ...rest, fx: { ...x.fx, ...fx } } }) : as(p, name)
+      // "a1".s("saw") is still an a1, waiting to be called one.
+      case 's': case 'sound': case 'note': case 'n': case 'chord': case 'freq': return a.length && a[0] !== null ? both(p, as(this.pat(a[0]), name), (x, y) => { const { x: _, fx, ...rest } = y; const { x: value, ...old } = x; return { ...old, ...(/^(s|sound)$/.test(name) && value !== undefined ? { x: value } : {}), ...rest, fx: { ...x.fx, ...fx } } }) : as(p, name)
+      // One part's own tempo, against the tempo of the whole.
+      case 'cpm': return each(0, x => { const by = x / 60 / this.h.cps(); return stretch(fast(p, by), by) })
+      case 'cps': if (typeof a[0] !== 'number') { this.h.warn('a tempo that changes'); return p } return stretch(fast(p, a[0] / this.h.cps()), a[0] / this.h.cps())
+      case 'ribbon': case 'rib': return each(0, from => each(1, span => span <= 0 ? p : new Pat((qb, qe) => {
+        const out: Hap[] = []
+        for (let s = fl(qb / span) * span; s < qe - E; s += span) {
+          const by = s - from
+          out.push(...p.q(Math.max(qb, s) - by, Math.min(qe, s + span) - by).map(h => ({ ...h, b: h.b + by, e: h.e + by, pb: h.pb + by, pe: h.pe + by })))
+        }
+        return out
+      }), 1))
+      case 'set': return both(p, by(0), (x, y) => { const { x: _, fx, from: _f, ...rest } = y; return { ...x, ...rest, fx: { ...x.fx, ...fx } } })
+      // register('split', (defaults, f, pattern) => …): “name:0.6” is taken apart and handed to f.
+      case 'split': {
+        if (typeof a[1] !== 'function' || !Array.isArray(a[0])) break
+        const parts = (a[0] as Val[]).map((d, i) => p.map(v => { const bits = String(v.x ?? '').split(':'), x = bits[i] ?? d; return { ...v, x: isNaN(Number(x)) ? String(x) : Number(x) } }))
+        return this.pat((a[1] as Fn)(parts))
+      }
       case 'fast': case 'density': return each(0, x => stretch(fast(p, x), x))
       case 'slow': case 'sparsity': return each(0, x => stretch(fast(p, 1 / x), 1 / x))
       case 'hurry': return each(0, x => fast(p, x))
@@ -340,6 +416,12 @@ export class Hearing {
       case 'struct': return struct(p, a.length > 1 ? fastcat(a.map(x => this.pat(x))) : by(0))
       case 'mask': return both(p, by(0), (x, y) => (yes(y) ? x : null))
       case 'reset': return new Pat((b, e) => by(0).q(b, e).filter(h => yes(h.v)).flatMap(h => late(p, h.b - fl(h.b)).q(h.pb, h.pe)))
+      // .beat("0,7", 16): the pattern, squeezed into step 0 and step 7 of 16.
+      case 'beat': return each(1, n => n < 1 ? silence : join(by(0), v => {
+        const at = mod(amount(v), n) / n, w = 1 / n
+        return cycles((c, b, e) => { const lo = Math.max(b, c + at), hi = Math.min(e, c + at + w), to = (t: number) => c + (t - c - at) / w, back = (t: number) => c + at + (t - c) * w; return hi - lo < E ? [] : p.q(to(lo), to(hi)).map(h => ({ ...h, b: back(h.b), e: back(h.e), pb: back(h.pb), pe: back(h.pe) })) })
+      }), 16)
+      case 'filterWhen': { const fn = a[0] as Fn; if (typeof fn !== 'function') break; return new Pat((b, e) => p.q(b, e).filter(h => { const got = fn(h.b); return got !== 0 && got !== null })) }
       case 'restart': return new Pat((b, e) => by(0).q(b, e).filter(h => yes(h.v)).flatMap(h => late(p, h.b).q(h.pb, h.pe)))
       case 'euclid': return each(0, h => each(1, n => struct(p, euclid(h, n, 0))))
       case 'euclidRot': case 'euclidrot': return each(0, h => each(1, n => each(2, r => struct(p, euclid(h, n, r)), 0)))
@@ -374,12 +456,13 @@ export class Hearing {
       case 'range': case 'rangex': case 'range2': return each(0, lo => each(1, hi => p.map(v => (isPlain(v) ? { ...v, x: lo + amount(v) * (hi - lo) } : v))))
       case 'round': case 'floor': case 'ceil': return p.map(v => (typeof v.x === 'number' ? { ...v, x: Math[name as 'round'](v.x) } : v))
       case 'scale': return join(by(0), v => {
-        const s = parseScale(String(v.x))
+        const s = parseScale(String(v.x));
         if (!s) { this.h.warn(`the scale “${v.x}”`); return p }
         return p.map(v => {
-          const step = (x: number | string) => { const m = /^(-?\d+(?:\.\d+)?)([#sbf]*)$/.exec(String(x)); return m ? inScale(s, Math.ceil(Number(m[1]) - 1e-6)) + [...m[2]].reduce((n, c) => n + (/[#s]/.test(c) ? 1 : -1), 0) : null }
+          const step = (x: number | string) => { const m = /^(-?\d+(?:\.\d+)?)([#sbf]*)$/.exec(String(x)); return m ? inScale(s, Math.ceil(Number(m[1]) - 1e-6)) + sharps(m[2]) : null }
           if (isPlain(v)) { const n = v.scale ? null : step(v.x!); return { ...v, x: n ?? midi(v.x) ?? v.x, scale: s } }
-          if (v.n !== undefined) { const { n, ...rest } = v; return { ...rest, note: inScale(s, Math.ceil(n - 1e-6)), scale: s } }
+          if (v.n !== undefined) { const { n, bare, ...rest } = v; return { ...rest, note: (bare !== undefined ? midi(bare) : null) ?? inScale(s, Math.ceil(n - 1e-6)) + (bare ? sharps(bare) : 0), scale: s } }
+          if (v.bare && !v.scale) { const { bare, ...rest } = v; return { ...rest, note: step(bare)!, scale: s } }
           return { ...v, scale: s }
         })
       })
@@ -471,7 +554,8 @@ export class Hearing {
     try {
       const top = this.run(e)
       if (!(top instanceof Pat)) return null
-      const p = as(top, 'note')
+      // A word left over beside a sound is not a note: s("z_saw") after "[u e]" just plays.
+      const p = top.map(v => { if (v.s === undefined || v.x === undefined) return as1(v, 'note'); const { x: _, ...rest } = v; return rest })
       return p.q(0, bars).filter(h => !h.loose && Math.abs(h.pb - h.b) < E).map(h => ({ t: h.b, d: h.e - h.b, v: h.v })).filter(h => (h.v.gain ?? 1) * (h.v.vel ?? 1) > 0.001 && (h.v.chance ?? 1) > 0.001)
     } catch (err) { if ((globalThis as { DEBUG?: boolean }).DEBUG) console.error(err); return null }
   }
@@ -511,10 +595,16 @@ function as1(v: V, name: string): V {
   const { x, ...rest } = v
   switch (name) {
     case 's': case 'sound': return { ...rest, s: String(x) }
-    case 'n': return typeof x === 'number' ? { ...rest, n: x } : midi(x) !== null && v.scale ? { ...rest, note: midi(x)! } : { ...rest, n: parseInt(String(x), 10) || 0 }
+    case 'n': return typeof x === 'number' ? { ...rest, n: x } : midi(x) !== null && v.scale ? { ...rest, note: midi(x)! } : { ...rest, n: parseInt(String(x), 10) || 0, ...(/^-?\d+[#bsf]+$/.test(String(x)) || midi(x) !== null ? { bare: String(x) } : {}) }
     case 'freq': return { ...rest, note: 69 + 12 * Math.log2(Math.max(1, Number(x) || 440) / 440) }
     case 'chord': return { ...rest, chord: String(x) }
-    default: { const n = midi(x); return n === null ? { ...rest, note: Number.isNaN(Number(x)) ? undefined : Number(x) } : { ...rest, note: n } }
+    default: {
+      const n = midi(x), step = /^(-?\d+)([#bsf]+)$/.exec(String(x))
+      // “-3b” only means something once a .scale(…) says what step -3 is.
+      if (step) return { ...rest, note: Number(step[1]), bare: String(x) }
+      if (n === null) return { ...rest, note: Number.isNaN(Number(x)) ? undefined : Number(x) }
+      return { ...rest, note: n, ...(typeof x === 'number' ? { bare: String(x) } : {}) }
+    }
   }
 }
 const as = (p: Pat, name: string) => p.map(v => as1(v, name))
@@ -740,7 +830,9 @@ function even(evs: Ev[], bars: number, kind: Kind): Laid | null {
   const mine = cells.slice(0, len).flatMap((c, i) => { const [what, n] = c.split('|'); return c ? [{ t: i / len, d: Number(n) / len, what }] : [] })
   if (mine.some(e => e.t + e.d > 1 + 1e-4)) return null
   const speed = r / len, over = by * len
-  return { inside: steps(mine, len, kind), when: '', tail: Math.abs(speed - 1) < 1e-9 ? '' : speed < 1 && near(1 / speed) && 1 / speed <= 64 ? `.slow(${Math.round(1 / speed)})` : speed >= 0.0625 ? `.fast(${rate}${over > 1 ? `/${over}` : ''})` : 1 / speed <= 64 ? `.slow(${over}/${rate})` : '' }
+  // There's no saying “slower than that” without changing the notes.
+  if (speed < 1 / 64) return null
+  return { inside: steps(mine, len, kind), when: '', tail: Math.abs(speed - 1) < 1e-9 ? '' : speed < 1 && near(1 / speed) && 1 / speed <= 64 ? `.slow(${Math.round(1 / speed)})` : speed >= 0.0625 ? `.fast(${rate}${over > 1 ? `/${over}` : ''})` : `.slow(${over}/${rate})` }
 }
 /** Set when something turned out not to repeat in the time we listened. */
 let unsettled = false
@@ -763,7 +855,8 @@ function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: bo
   for (const e of evs) { const b = fl(e.t + 1e-4); perBar[b] += `${look(e, b)} ` }
   const repeats = (p: number) => perBar.every((x, i) => i < p || x === perBar[i - p])
   let period = 1
-  const most = bars >> 1
+  // Two over half: a part that was slid back is heard for two bars less, and still has the same loop.
+  const most = (bars + 2) >> 1
   while (period <= most && !repeats(period)) period++
   // Something moved later has a gap at the very start that never comes back.
   let settle = 0

@@ -12,7 +12,7 @@ import { GUIDE, STEP_HELP, TRY, trySound, whole, type Chapter } from '../guide.t
 import { SONGS } from '../songs.ts'
 import { midiFile } from '../midi.ts'
 import { openPacks, pack, unpack, type Want } from '../samples.ts'
-import { fromStrudel, looksLikeStrudel, type Imported } from '../strudel.ts'
+import { fromStrudel, looksLikeStrudel, strudelSource, type Imported } from '../strudel.ts'
 import { surprise } from '../surprise.ts'
 import { tidy } from '../tidy.ts'
 import { folded, lineAt, named, toNumbers, unfold } from '../unfold.ts'
@@ -445,7 +445,9 @@ function importPanel() {
   const out = h('div'), button = h('button', { class: 'do', click: () => void go() }, 'Convert')
   const go = async () => {
     button.setAttribute('disabled', '')
-    const r = await convert(box.value, t => out.replaceChildren(h('p', { role: 'status' }, t)))
+    let r: Imported
+    try { r = await convert(box.value, t => out.replaceChildren(h('p', { role: 'status' }, t))) }
+    catch (e) { out.replaceChildren(h('p', { role: 'alert' }, (e as Error).message)); button.removeAttribute('disabled'); return }
     button.removeAttribute('disabled')
     // Closed while it was loading: they've moved on, so leave their code alone.
     if (!box.isConnected) return
@@ -456,7 +458,7 @@ function importPanel() {
     show('import')
     panel.append(h('h3', {}, 'Converted, except for'), h('ul', {}, ...notes.map(n => h('li', {}, n))), h('p', {}, 'The rest is in the editor. Undo brings your old code back.'))
   }
-  return [h('h2', {}, 'Import from Strudel'), h('p', {}, 'Paste a Strudel program to get it in this language. It replaces your code, and anything without an equivalent is listed. If it links to samples, the ones it plays are downloaded.'), box, button, out]
+  return [h('h2', {}, 'Import from Strudel'), h('p', {}, 'Paste Strudel code or a strudel.cc share link. Short and long share links are opened for you. The import replaces your code and lists anything without an equivalent; linked samples are downloaded.'), box, button, out]
 }
 
 /** Download something, named after the song. */
@@ -666,6 +668,7 @@ addEventListener('paste', e => {
 
 /** Strudel → stru, fetching whatever recordings it links to and really plays. */
 async function convert(text: string, tell: (s: string) => void): Promise<Imported> {
+  text = await strudelSource(text)
   const first = fromStrudel(text)
   if (!first.sources.length) return first
   tell('Finding the samples…')
