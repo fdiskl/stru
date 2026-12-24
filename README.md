@@ -79,7 +79,7 @@ scene drop(16) { kick[x...x...x...x...] }
 - **Tidy up** says what your song repeats only once, with loops, named patterns, shared effects and functions. A change is kept only if the song still plays the same notes, and your comments stay.
 - **Write it out**, at the bottom left, does the opposite for the line you're on: every step in full, ready to change. **Turn into numbers** swaps note names for numbers in the key.
 - `.shuffle` puts hits, notes or `.chop(8)` pieces in a new order every bar. `.shuffle(3)` picks one order and keeps it. Click the word for another.
-- The colour is the harmony: one hue per step round the circle of fifths. **Colours** changes which hues, how much they differ, how strong they are and how fast they change, or gives one chord a colour of your own. Notes come in from the right and land on the line that plays them.
+- The colour is the harmony: one hue per step round the circle of fifths. **Colours** changes which hues, how much they differ, how strong they are and how fast they change, or gives one chord a colour of your own. A song can also say its own, as in `colours = ocean.A(300)`, so a share link carries them. Notes come in from the right and land on the line that plays them.
 - `.scope`, `.spectrum` and `.notes` draw under a line.
 - **Jam** records what you play as steps, on the letter keys or a MIDI keyboard.
 - Hold `1` to `8` (outside the text) for stutter, tape stop and other effects.

@@ -315,7 +315,7 @@ function mini(src: string, warn: (s: string) => void): Mini {
       // <a b> takes turns, but <[a b]> is [a b] every time.
       const turn = (m: Mini): Mini => {
         const each = m.k === 'seq' && !m.group ? m.items : null
-        return { k: 'turn', items: (each ?? [m]).flatMap(x => (x.k === 'long' ? Array<Mini>(Math.min(64, Math.max(1, Math.round(x.n)))).fill(x.of) : [x])), ...(each?.some(x => x.k === 'long') ? { held: each } : {}) }
+        return { k: 'turn', items: (each ?? [m]).flatMap(x => (x.k === 'long' ? Array<Mini>(Math.min(512, Math.max(1, Math.round(x.n)))).fill(x.of) : [x])), ...(each?.some(x => x.k === 'long') ? { held: each } : {}) }
       }
       n = inner.k === 'stack' ? { k: 'stack', items: inner.items.map(turn) } : turn(inner)
     } else if (ch === '{') {
@@ -359,11 +359,11 @@ function mini(src: string, warn: (s: string) => void): Mini {
         const x = number()
         if (x === null) { warn(`a changing speed in “${src}”`); const by = /[<[{]/.test(src[i] ?? '') && one()?.[0]; if (by) out[0] = { k: 'rep', n: 1, of: out[0], by, over: c === '/' }; continue }
         out[0] = { k: 'rep', n: c === '*' ? x : 1 / x, of: out[0] }
-      } else if (c === '!') { i++; const x = Math.min(64, number() ?? 2); for (let j = 1; j < x; j++) out.push(out[0]) }
+      } else if (c === '!') { i++; const x = Math.min(512, number() ?? 2); for (let j = 1; j < x; j++) out.push(out[0]) }
       else if (c === '@') {
         i++
         const x = number(), was = out[0]
-        out[0] = x === null && was.k === 'long' ? { ...was, n: was.n + 1 } : { k: 'long', n: Math.min(64, Math.max(0.01, x ?? 2)), of: was }
+        out[0] = x === null && was.k === 'long' ? { ...was, n: was.n + 1 } : { k: 'long', n: Math.min(512, Math.max(0.01, x ?? 2)), of: was }
       }
       // “?0.3” drops 30%. Every hit rolls its own dice, so it belongs on the leaves.
       else if (c === '?') { i++; const p = 1 - Math.min(1, Math.max(0, number() ?? 0.5)); out[0] = mapLeaves(out[0], s => ({ k: 'maybe', p, of: { k: 'leaf', s } })) }
@@ -722,6 +722,8 @@ class Translator {
       case 'delaytime': case 'delayt': case 'dt': return one('echotime', x => x * this.cps)
       case 'shape': case 'distort': case 'dist': case 'drive': return one('drive', x => Math.min(1, name === 'shape' ? x : x / 4))
       case 'speed': return one('up', x => Math.round(12 * Math.log2(Math.abs(x) || 1)))
+      // Strudel's scheduler takes .cps off the notes: it is everyone's tempo, read by tempos().
+      case 'cps': return []
       // One part's own tempo, against the tempo of the whole.
       case 'cpm': { const x = this.num(a), by = x === null || x <= 0 ? null : x / 60 / this.cps; return by === null ? null : Math.abs(by - 1) < 1e-6 ? [] : [`.fast(${this.show(by)})`] }
       case 'roomsize': case 'rsize': return one('reverb', clamp(0, 1))
@@ -1070,11 +1072,11 @@ class Translator {
     const chords = new Set(heard.filter(h => h.v.chord).map(h => kind(h.v).to)), t = (x: number) => Math.round(x * 480)
     const theirs = new Map<string, number>(), ours = new Map<string, number>()
     // Leave out the first bars: something shifted later has nothing before it here.
-    for (const { t: at, d, v } of heard) if (at >= 2 - 1e-6 && at < 34 - 1e-6) {
+    for (const { t: at, d, v } of heard) if (at >= 2 - 1e-6 && at < 126 - 1e-6) {
       const { to, kind: k, known } = kind(v)
       theirs.set(`${t(at)}|${to}|${chords.has(to) ? '' : k === 'tone' ? ((v.note ?? (known ? 36 : 48)) + (v.up ?? 0)).toFixed(1) : ''}${v.cut ? `@${v.cut[0].toFixed(3)}` : ''}`, k === 'hit' ? 0 : d * (v.clip ?? 1))
     }
-    for (let b = 0; b < 36; b++) for (const n of p.bar(b).notes) if (n.t >= 2 - 1e-6 && n.t < 34 - 1e-6) {
+    for (let b = 0; b < 128; b++) for (const n of p.bar(b).notes) if (n.t >= 2 - 1e-6 && n.t < 126 - 1e-6) {
       const tone = !this.hits(n.sound)
       ours.set(`${t(n.t)}|${n.sound}|${tone && !chords.has(n.sound) ? n.midi!.toFixed(1) : ''}${n.cut ? `@${n.cut[0].toFixed(3)}` : ''}`, n.d)
     }
@@ -1117,20 +1119,81 @@ class Translator {
     }
   }
 
+  private bpm(cps: number): number {
+    const tempo = Math.round(cps * 240 * 100) / 100
+    if (tempo < 20 || tempo > 1000) this.warn(`a tempo of ${tempo} (the limits are 20 and 1000)`)
+    return Math.min(1000, Math.max(20, tempo))
+  }
+
+  /** `.cps(…)` on any part sets the tempo of everything. A number is just the
+   *  tempo; a pattern of them becomes lines that change it as the bars go by. */
+  private tempos(lines: Line[]): string[] {
+    let found: JS | undefined
+    const look = (x: unknown) => {
+      if (!x || typeof x !== 'object') return
+      const e = x as JS
+      if (e.k === 'call' && e.f.k === 'dot' && e.f.name === 'cps' && e.args[0]) found = e.args[0]
+      for (const v of Object.values(x)) look(v)
+    }
+    for (const l of lines) look(l.e)
+    if (!found) return []
+    const number = this.num(found)
+    if (number !== null) { if (number > 0) this.cps = number; return [] }
+    const ear = new Hearing({ warn: this.warn, mini: s => mini(s, this.warn), vars: this.vars, cps: () => this.cps, loose: () => false, effect: () => null })
+    // What it is at the start of each bar, far enough to see it come round again.
+    const at: number[] = []
+    try {
+      const haps = ear.pat(ear.run(found)).q(0, 1024)
+      for (let b = 0, now = this.cps; b < 1024; b++) {
+        const v = haps.find(h => h.b <= b + 1e-6 && h.e > b + 1e-6)?.v, x = Number(v?.x ?? v?.note)
+        if (x > 0) now = x
+        at.push(now)
+      }
+    } catch { this.warn('a tempo that changes'); return [] }
+    let round = 1
+    while (round < 512 && !at.every((x, i) => Math.abs(x - at[i % round]) < 1e-6)) round++
+    if (!at.every((x, i) => Math.abs(x - at[i % round]) < 1e-6)) round = 1024
+    const bpm = at.slice(0, round).map(x => this.bpm(x))
+    // The tempo it mostly has is said once; every other stretch is an if.
+    const often = new Map<number, number>()
+    for (const x of bpm) often.set(x, (often.get(x) ?? 0) + 1)
+    const usual = [...often].sort((a, b) => b[1] - a[1])[0][0]
+    this.cps = usual / 240
+    const out: string[] = [], lap = round > 1 && round < 1024 ? 'lap' : 'bar'
+    for (let a = 0; a < round;) {
+      if (bpm[a] === usual) { a++; continue }
+      // As far as one straight line stays within 1% of it: a held tempo, or a steady speeding up.
+      let b = a + 1, slope = 0
+      while (b < round && bpm[b] !== usual) {
+        const s = (bpm[b] - bpm[a]) / (b - a)
+        if (!bpm.slice(a, b + 1).every((x, i) => Math.abs(bpm[a] + s * i - x) <= x * 0.01)) break
+        slope = +s.toFixed(3)
+        b++
+      }
+      const past = a ? `(${lap} - ${a})` : lap, value = slope ? `${bpm[a]} ${slope < 0 ? '-' : '+'} ${past} * ${Math.abs(slope)}` : `${bpm[a]}`
+      out.push(`if ${lap} >= ${a} and ${lap} < ${b} { tempo = ${value} }`)
+      a = b
+    }
+    if (out.length > 32) { this.warn('most of a tempo that keeps changing'); out.length = 32 }
+    return out.length && lap === 'lap' ? [`lap = bar % ${round}`, ...out] : out
+  }
+
   run(src: string): Imported {
     const lines: Line[] = []
     this.settle(new Reader(src).lines(() => this.warn('a line I couldn’t read')), lines)
     const body: string[] = [], scenes: string[] = []
     // The tempo comes first: a part's own .cpm(…) is measured against it.
-    const set = lines.filter(l => this.setTempo(l.e)).length
-    if (!set) {
+    const set = new Set(lines.filter(l => this.setTempo(l.e)))
+    if (!set.size) {
       const own = (e: JS): number | null => (e.k === 'call' ? (e.f.k === 'dot' && e.f.name === 'cpm' && e.args[0] ? this.num(e.args[0]) : own(e.f)) : e.k === 'dot' ? own(e.on) : null)
       const x = lines.map(l => own(l.e)).find(x => x !== null && x! > 0)
       if (x) this.cps = x / 60
     }
+    const tempos = this.tempos(lines)
     const line = (l: Line) => {
       let e = l.e
-      if (this.setTempo(e)) return
+      // Read already, and a .cps(…) since then has the last word.
+      if (set.has(l)) return
       if (e.k === 'call' && e.f.k === 'id' && /^(samples|aliasBank|soundAlias)$/.test(e.f.name)) {
         const what = e.f.name === 'samples' && e.args[0] ? json(this.resolve(e.args[0])) : null, base = e.args[1] ? json(this.resolve(e.args[1])) : ''
         if (typeof what === 'string' || (what && typeof what === 'object' && !Array.isArray(what))) this.sources.push({ what: what as Source['what'], base: typeof base === 'string' ? base : '' })
@@ -1158,12 +1221,10 @@ class Translator {
     const whole = lines.filter(l => l.e.k === 'call' && l.e.f.k === 'id' && /^(all|each)$/.test(l.e.f.name)).map(l => (l.e as Extract<JS, { k: 'call' }>).args[0])
     for (const l of lines) try { line(l) } catch { this.warn('a line I couldn’t read') }
     if (!body.length && !scenes.length) return { code: '', notes: [...this.notes], sources: this.sources, wants: [] }
-    let tempo = Math.round(this.cps * 240 * 100) / 100
-    if (tempo < 20 || tempo > 400) this.warn(`a tempo of ${tempo} (the limits are 20 and 400)`)
-    tempo = Math.min(400, Math.max(20, tempo))
+    const tempo = this.bpm(this.cps)
     const rest = this.share([...body, ...scenes].join('\n\n')), tunes = [...this.tunes.values()].filter(t => new RegExp(`\\b${t.slice(0, t.indexOf(' '))}\\b`).test(rest))
     const fx = [...this.effects].filter(([, v]) => new RegExp(`\\.${v}\\b`).test(rest)).map(([k, v]) => `${v} = ${k}`)
-    const code = [`tempo  = ${tempo}`, ...this.head, '', ...(tunes.length ? [tunes.join('\n'), ''] : []), ...(fx.length ? [fx.join('\n'), ''] : []), rest, ''].join('\n')
+    const code = [`tempo  = ${tempo}`, ...tempos, ...this.head, '', ...(tunes.length ? [tunes.join('\n'), ''] : []), ...(fx.length ? [fx.join('\n'), ''] : []), rest, ''].join('\n')
     return { code, notes: [...this.notes], sources: this.sources, wants: [...this.wants.values()].filter(w => new RegExp(`\\b${w.name}[[(]`).test(code)) }
   }
 }

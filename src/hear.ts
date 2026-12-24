@@ -384,7 +384,8 @@ export class Hearing {
       case 's': case 'sound': case 'note': case 'n': case 'chord': case 'freq': return a.length && a[0] !== null ? both(p, as(this.pat(a[0]), name), (x, y) => { const { x: _, fx, ...rest } = y; const { x: value, ...old } = x; return { ...old, ...(/^(s|sound)$/.test(name) && value !== undefined ? { x: value } : {}), ...rest, fx: { ...x.fx, ...fx } } }) : as(p, name)
       // One part's own tempo, against the tempo of the whole.
       case 'cpm': return each(0, x => { const by = x / 60 / this.h.cps(); return stretch(fast(p, by), by) })
-      case 'cps': if (typeof a[0] !== 'number') { this.h.warn('a tempo that changes'); return p } return stretch(fast(p, a[0] / this.h.cps()), a[0] / this.h.cps())
+      // Everyone's tempo, not this part's: the translator writes it at the top.
+      case 'cps': return p
       case 'ribbon': case 'rib': return each(0, from => each(1, span => span <= 0 ? p : new Pat((qb, qe) => {
         const out: Hap[] = []
         for (let s = fl(qb / span) * span; s < qe - E; s += span) {
@@ -743,6 +744,17 @@ function lanes(evs: Ev[], kind: Kind): Ev[][] {
 }
 /** Things nudged off the grid share a .shift(…). */
 function offsets(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: boolean, warn: (s: string) => void): Laid[] {
+  const split = !random && bars >= 256 && opening(evs, bars)
+  if (split) {
+    const { intro, loop } = split, at = (from: number, len: number, to: number) => evs.filter(e => e.t >= from - E && e.t < from + len - E).map(e => ({ ...e, t: e.t - from + to }))
+    // Bar b of the song is bar b % loop of a pattern, so turn the loop round until it lines up.
+    const turned = Array.from({ length: loop }, (_, j) => at(intro + mod(j - intro, loop), 1, j)).flat()
+    // Each is given twice over, so that it is certainly seen to repeat.
+    const twice = (es: Ev[], len: number, when: string) => (es.length ? offsets([...es, ...es.map(e => ({ ...e, t: e.t + len }))].sort((a, b) => a.t - b.t), len * 2, kind, steady, false, warn) : [])
+      .map(w => ({ ...w, when: w.when ? `${when} and ${w.when}` : when }))
+    return [...twice(at(0, intro, 0), intro, `bar < ${intro}`), ...twice(turned, loop, `bar >= ${intro}`)]
+  }
+  if (!random && !comesRound(evs, bars)) unsettled++
   const got = layout(evs, bars, kind, steady, random)
   if (got && size([got]) < 75) return [got]
   const ways: Laid[][] = got ? [[got]] : [], best = () => ways.sort((a, b) => size(a) - size(b))[0]
@@ -767,6 +779,31 @@ function offsets(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: b
     const r = layout(flat, bars, kind, steady, random) ?? layout(flat.map(e => ({ ...e, d: Math.min(e.d, Math.ceil(e.t + 1e-6) - e.t) })), bars, kind, steady, random)
     return r ? [r] : []
   })
+}
+/** What each bar holds, to compare one with another. */
+function barByBar(evs: Ev[], bars: number): string[] {
+  const at: string[] = Array.from({ length: bars }, () => '')
+  for (const e of evs) { const b = fl(e.t + 1e-4); if (b < bars) at[b] += `${Math.round((e.t - b) * 480 + 0.01)}:${Math.round(e.d * 480 + 0.01)}:${e.what} ` }
+  return at
+}
+/** Whether it was heard twice through. */
+function comesRound(evs: Ev[], bars: number): boolean {
+  const at = barByBar(evs, bars)
+  for (let p = 1; p <= (bars + 2) >> 1; p++) if (at.every((x, i) => i < p || x === at[i - p])) return true
+  return false
+}
+/** Something that plays once and then loops for good: how long each of those is, in bars. */
+function opening(evs: Ev[], bars: number): { intro: number; loop: number } | null {
+  const at = barByBar(evs, bars)
+  let best: { intro: number; loop: number } | null = null
+  for (let loop = 1; loop <= bars / 3; loop++) {
+    let intro = bars - loop
+    while (intro > 0 && at[intro - 1] === at[intro - 1 + loop]) intro--
+    // It repeats from the very start, so there is no opening to take off.
+    if (!intro) return null
+    if (intro <= 64 && intro + loop * 2 <= bars - 64 && (!best || intro + loop < best.intro + best.loop)) best = { intro, loop }
+  }
+  return best
 }
 /** A long loop made of a few stretches, each repeating something short: an if for each. */
 function stretches(evs: Ev[], bars: number, kind: Kind, steady: boolean): Laid[] | null {
@@ -834,17 +871,24 @@ function even(evs: Ev[], bars: number, kind: Kind): Laid | null {
   if (speed < 1 / 64) return null
   return { inside: steps(mine, len, kind), when: '', tail: Math.abs(speed - 1) < 1e-9 ? '' : speed < 1 && near(1 / speed) && 1 / speed <= 64 ? `.slow(${Math.round(1 / speed)})` : speed >= 0.0625 ? `.fast(${rate}${over > 1 ? `/${over}` : ''})` : `.slow(${over}/${rate})` }
 }
-/** Set when something turned out not to repeat in the time we listened. */
-let unsettled = false
+/** How many lines didn't come round again in the time we listened. */
+let unsettled = 0
 /** Write it out, listening for longer if that's what it takes to hear it repeat. */
 export function writeDown(listen: (bars: number) => Heard[] | null, first: Heard[], random: boolean, soundOf: SoundOf, warn: (s: string) => void): Part[] {
   const go = (heard: Heard[], bars: number): [Part[], Set<string>] => { const said = new Set<string>(); return [writeOut(heard, bars, random, soundOf, s => said.add(s)), said] }
-  unsettled = false
-  let [parts, said] = go(first, 128)
-  if (unsettled && first.length < 5000) {
-    const more = listen(256)
-    if (more) { const [longer, why] = go(more, 256); if (size(longer) < size(parts) * 1.2) { parts = longer; said = why } }
+  unsettled = 0
+  let [parts, said] = go(first, 128), lost: number = unsettled
+  // Long songs take hundreds of bars to come round, so keep doubling until this one does.
+  for (let bars = 256, notes = first.length; lost && bars <= 1024 && notes * 2 <= 60000; bars *= 2) {
+    const more = listen(bars)
+    if (!more) break
+    unsettled = 0
+    const [longer, why] = go(more, bars)
+    // Once more of it repeats, right beats short.
+    if (unsettled < lost || size(longer) < size(parts) * 1.2) { parts = longer; said = why; lost = unsettled }
+    notes = more.length
   }
+  if (lost) said.add('a part that takes very long to repeat (it comes round sooner here)')
   said.forEach(warn)
   return parts
 }
@@ -863,7 +907,7 @@ function layout(evs: Ev[], bars: number, kind: Kind, steady: boolean, random: bo
   if (period > 8) { let p = 1; while (p < period && !perBar.every((x, i) => i < p + 2 || x === perBar[i - p])) p++; if (p < period && p <= most / 2) { period = p; settle = Math.ceil(2 / p) * p } }
   // It may be one long loop that rests at some point; if not, all we can do is write out the start.
   const lost = period > most
-  if (lost) { if (!random) unsettled = true; period = random ? 8 : most * 2 }
+  if (lost) period = random ? 8 : most * 2
   // A part that comes and goes: write the loop once, and say when it plays.
   let when = '', loop = period, from = settle
   if (gaps && period >= 8 && !settle) for (let p = 1; p <= period / 2 && !when; p++) {
@@ -934,7 +978,9 @@ export const again = (xs: string[]) => {
   for (let i = 0; i < xs.length;) {
     let n = 1
     while (i + n < xs.length && xs[i + n] === xs[i]) n++
-    out.push(xs[i], ...(n > 3 || (n > 2 && xs[i].length > 3) ? [`%${n - 1}`] : Array(n - 1).fill(xs[i].length > 3 ? '%' : xs[i])))
+    // One % says at most 64 bars, so a longer run takes several.
+    const counts = Array.from({ length: Math.ceil((n - 1) / 64) }, (_, k) => Math.min(64, n - 1 - 64 * k))
+    out.push(xs[i], ...(n > 3 || (n > 2 && xs[i].length > 3) ? counts.map(c => (c > 1 ? `%${c}` : '%')) : Array(n - 1).fill(xs[i].length > 3 ? '%' : xs[i])))
     i += n
   }
   return out

@@ -16,7 +16,7 @@ import { fromStrudel, looksLikeStrudel, strudelSource, type Imported } from '../
 import { surprise } from '../surprise.ts'
 import { tidy } from '../tidy.ts'
 import { folded, lineAt, named, toNumbers, unfold } from '../unfold.ts'
-import { CLASSIC, field, hue, LIMITS, PRESETS, readColours, type Colours } from './colours.ts'
+import { CLASSIC, field, hue, LIMITS, PRESETS, readColours, type Colours, writeColours } from '../lang/colours.ts'
 import { createEditor, reroll, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
 import { Jam, JAM_KEYS } from './jam.ts'
 import { scan } from './scan.ts'
@@ -123,7 +123,7 @@ stage.onBar = () => { where(); if (program.ast.scenes.length) sceneMarks() }
 function where() {
   const c = Math.floor(transport.position()), b = program.bar(c), { scene, local } = program.where(c)
   $('#where').textContent = `${Math.round(b.tempo * 10) / 10} bpm, ${b.key.name.replace(/([A-G])b/, '$1♭').replace('#', '♯')}${transport.playing ? (scene ? `, ${scene.name} ${local + 1} of ${scene.bars}` : `, bar ${c + 1}`) : ''}`
-  const chord = b.chords[0]?.chord ?? null, [l, k, hue] = field(chord, b.key.root, stage.dark, stage.colours)
+  const chord = b.chords[0]?.chord ?? null, [l, k, hue] = field(chord, b.key.root, stage.dark, b.colours ?? stage.colours)
   document.documentElement.style.setProperty('--field', `oklch(${l} ${k} ${hue})`)
 }
 
@@ -746,7 +746,27 @@ const ROOTS: [string, number][] = [['C', 0], ['G', 7], ['D', 2], ['A', 9], ['E',
 /** Whose colour is being picked by hand. */
 let picking: number | null = null
 
+/** The song's own `colours =` line, if it has one at the outer level. */
+const colourLine = () => program.ast.body.findLast(s => s.k === 'set' && s.name === 'colours')
+function writeInSong(line: string | null) {
+  const old = colourLine(), code = view.state.doc.toString()
+  if (old) {
+    const end = line === null && code[old.src[1]] === '\n' ? old.src[1] + 1 : old.src[1]
+    view.dispatch({ changes: { from: old.src[0], to: end, insert: line ?? '' }, userEvent: 'input' })
+  } else if (line) {
+    const tempo = program.ast.body.find(s => s.k === 'set' && s.name === 'tempo'), at = tempo ? code.indexOf('\n', tempo.src[1]) : -1
+    view.dispatch({ changes: at < 0 ? { from: 0, insert: `${line}\n` } : { from: at + 1, insert: `${line}\n` }, userEvent: 'input' })
+  }
+  compile(true)
+  where()
+  if (opened) show('colours', opened)
+}
+
 function coloursPanel() {
+  const theirs = colourLine() ?? (program.bar(Math.floor(transport.position())).colours ? null : undefined)
+  if (theirs !== undefined) return [h('h2', {}, 'Colours'), h('p', {}, 'This song brings its own colours, so everyone who opens it sees them.'),
+    ...(theirs ? [h('p', {}, h('code', {}, view.state.doc.sliceString(...theirs.src))), h('p', {}, 'Change that line, or take it out to use your own.'), h('p', {}, h('button', { class: 'do', click: () => writeInSong(null) }, 'Take it out'))]
+      : [h('p', {}, 'Change the “colours =” line in the scene that is playing.')])]
   const swatches = ROOTS.map(([name, root]) => h('button', { class: 'swatch', click: () => { picking = picking === root ? null : root; mine(); paint() } }, name))
   const byHand = h('div')
   const paint = () => ROOTS.forEach(([name, root], i) => {
@@ -787,6 +807,8 @@ function coloursPanel() {
     sliders,
     h('h3', {}, 'One chord at a time'), h('p', {}, 'Press a chord to give it a colour of its own.'),
     h('div', { class: 'swatches' }, ...swatches), byHand,
+    h('p', {}, 'Only you see these. Put them in the song and a share link carries them.'),
+    h('p', {}, h('button', { class: 'do', click: () => writeInSong(writeColours(stage.colours)) }, 'Put them in the song')),
     h('p', {}, h('button', { class: 'link', click: () => preset(CLASSIC) }, 'Back to how it was'))]
 }
 

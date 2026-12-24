@@ -1,6 +1,7 @@
 // Running a program. The whole thing is evaluated afresh for each bar with
 // `bar` set, and whatever sounds it produces are what that bar plays. There is
 // no hidden state, so any bar can be looked at ahead of time or jumped to.
+import { CLASSIC, DIALS, inCode, LIMITS, PRESETS, rootOf, type Colours } from './colours.ts'
 import { Oops, type Ast, type Expr, type Param as FnParam, type Problem, type Scene, type Stmt } from './ast.ts'
 import { dice } from './dice.ts'
 import { Parser } from './parse.ts'
@@ -39,6 +40,8 @@ export type Bar = {
   key: Key
   tempo: number
   beats: number
+  /** The song's own choice of background, if it makes one. */
+  colours?: Colours
   /** Length in seconds. */
   seconds: number
   scene: string
@@ -77,6 +80,7 @@ type Value =
   | { k: 'dice'; seed: number; busy: number; src: Src }
   | { k: 'sound'; name: string }
   | { k: 'key'; key: Key }
+  | { k: 'colours'; colours: Colours }
   | { k: 'tuple'; items: Value[] }
   | { k: 'mouse' } | { k: 'mix' }
   | Voice | Fn | Effect | { k: 'func'; name: string }
@@ -86,7 +90,7 @@ const none: Value = { k: 'none' }
 const num = (x: number): Value => ({ k: 'num', x })
 const KIND: Record<Value['k'], string> = {
   num: 'a number', bool: 'true or false', word: 'a word', range: 'a range', sig: 'a moving value', pat: 'a pattern', dice: 'a pattern',
-  sound: 'a sound', key: 'a key', tuple: 'a list', mouse: 'the mouse', mix: 'the mix', voice: 'something playing', fn: 'a function',
+  sound: 'a sound', key: 'a key', colours: 'some colours', tuple: 'a list', mouse: 'the mouse', mix: 'the mix', voice: 'something playing', fn: 'a function',
   effect: 'an effect', func: 'a function', none: 'nothing',
 }
 
@@ -183,14 +187,38 @@ class Run {
       if (!key) throw new Oops('A key looks like “A minor” or “F# dorian”.', e.src)
       return { k: 'key', key }
     }
-    const v = this.eval(e, scope)
+    if (name === 'colours') return { k: 'colours', colours: this.colours(e, scope) }
+    let v = this.eval(e, scope)
+    // A tempo can move, one step a bar: tempo = 100..140 over 8
+    if (name === 'tempo' && v.k === 'sig') v = num(v.f(this.bar))
     if (name === 'chords') {
       if (v.k !== 'pat') throw new Oops('Chords go in brackets: chords = [Am | F | C | G]', e.src)
       return v
     }
-    const [lo, hi] = name === 'tempo' ? [20, 400] : name === 'beats' ? [1, 16] : [0, 0.7]
+    const [lo, hi] = name === 'tempo' ? [20, 1000] : name === 'beats' ? [1, 16] : [0, 0.7]
     if (v.k !== 'num' || !(v.x >= lo && v.x <= hi)) throw new Oops(`${name} wants a number from ${lo} to ${hi}.`, e.src)
     return v
+  }
+
+  /** colours = ocean.spread(0.5).A(300), read as written. */
+  colours(e: Expr, scope: Scope): Colours {
+    const calls: Extract<Expr, { k: 'method' }>[] = []
+    for (; e.k === 'method'; e = e.on) calls.unshift(e)
+    const words = PRESETS.map(p => p.word), word = e.k === 'name' ? e.name : '', base = PRESETS.find(p => p.word === word)
+    if (!base) throw new Oops(`Colours start from one of: ${words.join(', ')}.`, e.src, closest(word, words) ?? undefined)
+    const out: Colours = { ...base.colours, own: [] }
+    for (const m of calls) {
+      const dial = DIALS.find(k => k === m.name), root = rootOf(m.name)
+      if (!dial && root === null) throw new Oops(`Colours have ${DIALS.map(k => `.${k}`).join(', ')}, and a chord like .A or .Fs.`, m.nameSrc, closest(m.name, [...DIALS]) ?? undefined)
+      if (m.args.length !== 1) throw new Oops(`.${m.name}( ) takes one number.`, m.nameSrc)
+      const x = this.number(this.eval(m.args[0], scope), m.args[0].src)
+      if (!dial) { out.own[root!] = mod(x, 360); continue }
+      if (dial === 'start') { out.start = mod(x, 360); continue }
+      const [lo, hi] = LIMITS[dial], scaled = dial === 'fade' ? x * 1000 : x
+      if (!(scaled >= lo && scaled <= hi)) throw new Oops(`.${dial}( ) wants a number from ${inCode(dial, lo)} to ${inCode(dial, hi)}.`, m.args[0].src)
+      out[dial] = scaled
+    }
+    return out
   }
 
   oneOf(e: Expr, words: string[], scope: Scope): string {
@@ -810,6 +838,7 @@ export class Program {
     this.source = source
     this.sounds = sounds
     this.defaults = {
+      colours: { k: 'colours', colours: CLASSIC },
       tempo: num(120), beats: num(4), swing: num(0), kit: { k: 'word', w: 'club' }, key: { k: 'key', key: parseKey('C minor')! },
       chords: { k: 'pat', pat: toPat({ k: 'rest' }), src: [0, 0], lit: 0 },
     }
@@ -966,7 +995,7 @@ export class Program {
     const movers = run.movers.map(m => ({ src: m.src, f: back && scene && m.src[0] >= scene.src[0] && m.src[1] <= scene.src[1] ? (t: number) => m.f(t - back) : m.f }))
     const mix = Object.fromEntries(Object.entries(run.mix).map(([k, v]) => [k, typeof v === 'function' && scene ? (t: number) => v(t - (c - local)) : v]))
     const out: Bar = {
-      notes, tracks, key, tempo, beats, seconds: (beats * 60) / tempo, mix, mixSrc: run.mixSrc, movers, problems: run.problems,
+      notes, tracks, key, tempo, beats, colours: (run.globals.vars.get('colours') as Extract<Value, { k: 'colours' }> | undefined)?.colours, seconds: (beats * 60) / tempo, mix, mixSrc: run.mixSrc, movers, problems: run.problems,
       chords: evs.flatMap(e => { const chord = toChord(e.v); return chord ? [{ t: c + e.t, chord }] : [] }),
       scene: scene?.name ?? '', sceneStart: !!scene && local === 0,
     }

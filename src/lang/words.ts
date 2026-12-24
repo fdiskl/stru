@@ -126,12 +126,13 @@ export type Word = { about: string; eg: string }
 
 /** Variables that already mean something. Set them like any other. */
 export const SETTINGS: Record<string, Word> = {
-  tempo: { about: 'Beats per minute.', eg: 'tempo = 124' },
+  tempo: { about: 'Beats per minute. It can change as the song goes, with if, turn or 100..140 over 8.', eg: 'tempo = 124' },
   key: { about: 'The notes that numbers pick from.', eg: 'key = A minor' },
   chords: { about: 'The harmony. Every numbered part follows it.', eg: 'chords = [Am | F | C | G]' },
   swing: { about: 'Swing for everything.', eg: 'swing = 0.2' },
   kit: { about: 'Drum machine for everything: club, trap, dust or chip.', eg: 'kit = dust' },
   beats: { about: 'Beats per bar. 4 unless you say so.', eg: 'beats = 3' },
+  colours: { about: 'The background: classic, sunset, ocean, candy, gentle, still or grey. Then .start(220), .spread(0.3), .strength(1), .minor(1), .fade(2), or .A(300) for the colour of one chord.', eg: 'colours = ocean.A(300)' },
 }
 
 export const VALUES: Record<string, Word> = {
@@ -169,7 +170,7 @@ export const KEYWORDS: Record<string, Word> = {
 const ALIASES: Record<string, string> = {
   gain: 'vol', volume: 'vol', velocity: 'vol', lpf: 'lowpass', cutoff: 'lowpass', filter: 'lowpass', hpf: 'highpass', lpq: 'res', resonance: 'res', delay: 'echo', room: 'reverb', transpose: 'up', note: 'up', octave: 'oct',
   rev: 'reverse', scramble: 'shuffle', distort: 'drive', shape: 'drive', dist: 'drive', struct: 'rhythm', legato: 'length', clip: 'length', sustain: 'length', degradeBy: 'chance', degrade: 'chance', ply: 'ratchet', stutter: 'ratchet', late: 'shift', nudge: 'shift', sidechain: 'duck', bitcrush: 'crush', portamento: 'glide',
-  bd: 'kick', sd: 'snare', hh: 'hat', oh: 'openhat', cp: 'clap', sawtooth: 'saw', triangle: 'sine', supersaw: 'saw', epiano: 'keys', rhodes: 'keys', violin: 'strings', bpm: 'tempo', cpm: 'tempo', cps: 'tempo', scale: 'key', chord: 'chords', drums: 'kit',
+  bd: 'kick', sd: 'snare', hh: 'hat', oh: 'openhat', cp: 'clap', sawtooth: 'saw', triangle: 'sine', supersaw: 'saw', epiano: 'keys', rhodes: 'keys', violin: 'strings', bpm: 'tempo', cpm: 'tempo', cps: 'tempo', scale: 'key', chord: 'chords', drums: 'kit', colors: 'colours', color: 'colours',
 }
 export function closest(word: string, options: Iterable<string>): string | null {
   options = [...options]

@@ -156,12 +156,13 @@ In the app, under **Guide** and then **Every word**, a click opens an example of
 
 | Write | What it does | For example |
 | --- | --- | --- |
-| `tempo` | Beats per minute. | `tempo = 124` |
+| `tempo` | Beats per minute. It can change as the song goes, with if, turn or 100..140 over 8. | `tempo = 124` |
 | `key` | The notes that numbers pick from. | `key = A minor` |
 | `chords` | The harmony. Every numbered part follows it. | `chords = [Am \| F \| C \| G]` |
 | `swing` | Swing for everything. | `swing = 0.2` |
 | `kit` | Drum machine for everything: club, trap, dust or chip. | `kit = dust` |
 | `beats` | Beats per bar. 4 unless you say so. | `beats = 3` |
+| `colours` | The background: classic, sunset, ocean, candy, gentle, still or grey. Then .start(220), .spread(0.3), .strength(1), .minor(1), .fade(2), or .A(300) for the colour of one chord. | `colours = ocean.A(300)` |
 
 ## Things to ask
 

@@ -206,3 +206,9 @@ test('shuffle swaps what is played and leaves the rhythm alone', () => {
   assert.notDeepEqual(fixed, bars('break[x].chop(8).shuffle(4)'))
   assert.deepEqual(times('sine[c3 . d3 e3 . . f3 g3].shuffle'), [0, 4, 6, 12, 14])
 })
+test('tempo can ramp from bar to bar', () => {
+  const p = new Program('tempo = 100..180 over 8\nkick[x...]')
+  assert.deepEqual(p.problems, [])
+  // Ramps go by ratio, here as everywhere: half way from 100 to 180 is their geometric mean.
+  assert.deepEqual([0, 4, 8].map(b => Math.round(p.bar(b).tempo)), [100, 134, 100])
+})

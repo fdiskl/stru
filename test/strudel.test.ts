@@ -197,6 +197,20 @@ test('a part with its own .cpm(…) sets the tempo, and others are measured agai
   assert.equal(port('s("bd*4").cpm(30)').p.bar(0).tempo, 120)
   assert.equal(times(port('setcps(1)\n$: s("bd*4").cpm(120)\n$: s("sd")').p, 'kick').length, 8)
 })
+test('.cps(…) on one part sets the tempo of everything, and can change it as the song goes', () => {
+  const still = port('setcps(1)\n$: s("bd*4").cps(0.5)\n$: s("sd*2")').p
+  assert.equal(still.bar(0).tempo, 120)
+  assert.equal(times(still, 'kick').length, 4)
+  const { p } = port('note("c3").cps("<1@96 2@32>")')
+  assert.deepEqual([0, 95, 96, 127, 128].map(b => p.bar(b).tempo), [240, 240, 480, 480, 240])
+})
+test('long songs are written out whole: loops past 64 bars, and an opening before the loop', () => {
+  const count = (p: Program, bar: number) => [times(p, 'kick', bar).length, times(p, 'snare', bar).length]
+  const long = port('s("<bd!90 sd!10>")').p
+  assert.deepEqual([0, 89, 90, 99, 100].map(b => count(long, b)), [[1, 0], [1, 0], [0, 1], [0, 1], [1, 0]])
+  const { p } = port('all(x => stack(x.filterWhen(t => t < 3), x.rib(3, 8).late(3).filterWhen(t => t >= 3)))\n$: s("<sd sd sd bd bd*2 bd bd*3 bd bd*4 bd*5 bd>")')
+  assert.deepEqual([0, 2, 3, 4, 10, 11, 12].map(b => count(p, b)), [[0, 1], [0, 1], [1, 0], [2, 0], [1, 0], [1, 0], [2, 0]])
+})
 
 test('share links are opened', async () => {
   const code = 's("bd*4") // ü'

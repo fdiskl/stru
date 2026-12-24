@@ -6,7 +6,7 @@ import type { Transport } from '../audio/transport.ts'
 import type { Src } from '../lang/pattern.ts'
 import type { Bar, Note, Track } from '../lang/run.ts'
 import type { Chord } from '../lang/theory.ts'
-import { CLASSIC, field, type Colours } from './colours.ts'
+import { CLASSIC, field, type Colours } from '../lang/colours.ts'
 
 export type Look = { dark: boolean }
 const BARS = 2.2
@@ -89,18 +89,20 @@ export class Stage {
     const bar = program.bar(c)
 
     // ── the room ──
-    const changes = [c - 1, c, c + 1, c + 2, c + 3].flatMap(b => (b < 0 ? [] : program.bar(b).chords.map(ch => ({ ...ch, key: program.bar(b).key.root }))))
-    const paint = (ch: Chord | null) => field(ch, bar.key.root, this.dark, this.colours)
+    // A song may bring its own colours, and change them from scene to scene.
+    const changes = [c - 1, c, c + 1, c + 2, c + 3].flatMap(b => (b < 0 ? [] : program.bar(b).chords.map(ch => ({ ...ch, colours: program.bar(b).colours ?? this.colours }))))
+    const colours = bar.colours ?? this.colours
+    const paint = (ch: Chord | null, with_: Colours = colours) => field(ch, bar.key.root, this.dark, with_)
     const current = changes.findLast(ch => ch.t <= pos + 1e-6) ?? null
     const target = paint(current?.chord ?? null)
     if (this.snap) { this.wipe = { from: target, to: target, at: -1e9 }; this.snap = false }
     else if (target.join() !== this.wipe.to.join()) this.wipe = { from: this.wipe.to, to: target, at: now }
-    const k = this.colours.fade ? Math.min(1, (now - this.wipe.at) / this.colours.fade) : 1, ease = 1 - (1 - k) ** 3
+    const k = colours.fade ? Math.min(1, (now - this.wipe.at) / colours.fade) : 1, ease = 1 - (1 - k) ** 3
     g.fillStyle = css(this.wipe.from)
     g.fillRect(0, 0, W, H)
     if (this.calm.matches || !wide) { g.globalAlpha = ease; g.fillStyle = css(this.wipe.to); g.fillRect(0, 0, W, H); g.globalAlpha = 1 }
     else { g.fillStyle = css(this.wipe.to); g.fillRect(x0 * (1 - ease), 0, W, H) }
-    const ink = this.dark ? '#fff' : '#17112b', light = this.dark ? css([0.86, 0.11 * Math.min(1, this.colours.strength), target[2]]) : '#fff'
+    const ink = this.dark ? '#fff' : '#17112b', light = this.dark ? css([0.86, 0.11 * Math.min(1, colours.strength), target[2]]) : '#fff'
 
     const cache = new Map<string, [number, number] | null>()
     if (wide) {
@@ -109,7 +111,7 @@ export class Stage {
       for (const ch of changes) if (ch.t > pos) {
         const x = X(ch.t)
         if (x > W) continue
-        g.fillStyle = css(paint(ch.chord))
+        g.fillStyle = css(paint(ch.chord, ch.colours))
         g.fillRect(x, 0, W - x, H)
       }
       g.save()
