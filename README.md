@@ -4,6 +4,8 @@
 
 <p align="center">Write a few lines of code, and hear them as music.</p>
 
+<p align="center"><a href="https://stru.mr-ddos.workers.dev"><b>Play it in your browser</b></a></p>
+
 A small programming language for making music, with an editor that runs in your browser. Press play, then change the code: the music keeps going and picks up your changes. Every line is an instrument, and you can see each note coming.
 
 ![A house track playing in stru: the code on the left, its notes coming in from the right](docs/images/playing.png)
@@ -39,6 +41,8 @@ pnpm dev
 Open the address it prints and press play. There are 12 songs to take apart under **Songs**.
 
 `pnpm build` puts the whole app in one file, `dist/index.html`, which also works offline.
+
+`pnpm run deploy` builds it and puts it on Cloudflare Workers as a plain file, with the settings in `wrangler.jsonc`.
 
 ## Learn it
 

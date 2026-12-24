@@ -8,6 +8,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
+    "deploy": "pnpm build && pnpm dlx wrangler@4 deploy",
     "test": "node --test test/*.test.ts",
     "check": "tsc --noEmit",
     "docs": "node scripts/docs.ts"
