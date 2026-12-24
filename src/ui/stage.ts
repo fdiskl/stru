@@ -1,21 +1,16 @@
 // The stage behind the code. The music comes in from the right and lands on
-// the line that plays it. The colour of the room is the harmony: one hue per
-// step round the circle of fifths, so related chords are neighbouring colours.
+// the line that plays it. The colour of the room is the harmony: unless you
+// pick otherwise, one hue per step round the circle of fifths.
 import type { EditorView } from '@codemirror/view'
 import type { Transport } from '../audio/transport.ts'
 import type { Src } from '../lang/pattern.ts'
 import type { Bar, Note, Track } from '../lang/run.ts'
-import { fifths, type Chord } from '../lang/theory.ts'
+import type { Chord } from '../lang/theory.ts'
+import { CLASSIC, field, type Colours } from './colours.ts'
 
 export type Look = { dark: boolean }
 const BARS = 2.2
 
-/** Each root gets a hue; minor chords sit a little deeper than major ones. */
-export function field(chord: Chord | null, fallback: number, dark: boolean): [l: number, c: number, h: number] {
-  const root = chord?.root ?? fallback, minor = chord ? chord.tones.includes(3) : false
-  const h = (fifths(root) * 30 + 55) % 360
-  return dark ? [minor ? 0.24 : 0.28, 0.075, h] : [minor ? 0.76 : 0.83, minor ? 0.115 : 0.125, h]
-}
 const css = ([l, c, h]: number[], a = 1) => `oklch(${l.toFixed(3)} ${c.toFixed(3)} ${h.toFixed(1)}${a < 1 ? ` / ${a}` : ''})`
 
 export class Stage {
@@ -26,6 +21,9 @@ export class Stage {
   /** Program position → current text position, while the text has moved on. */
   map: (pos: number) => number = p => p
   dark = false
+  colours: Colours = CLASSIC
+  /** The colours were just changed by hand: show them at once, without a sweep. */
+  private snap = false
   onActive: (srcs: Src[]) => void = () => {}
   onBar: (bar: number, b: Bar) => void = () => {}
   private hits: { x: number; y: number; at: number; size: number; drum: boolean }[] = []
@@ -44,6 +42,8 @@ export class Stage {
     const loop = () => { this.draw(performance.now()); requestAnimationFrame(loop) }
     requestAnimationFrame(loop)
   }
+
+  recolour(colours: Colours) { this.colours = colours; this.snap = true }
 
   /** Where a track's lane is on screen. */
   private lane(src: Src, cache: Map<string, [number, number] | null>): [number, number] | null {
@@ -90,16 +90,17 @@ export class Stage {
 
     // ── the room ──
     const changes = [c - 1, c, c + 1, c + 2, c + 3].flatMap(b => (b < 0 ? [] : program.bar(b).chords.map(ch => ({ ...ch, key: program.bar(b).key.root }))))
-    const paint = (ch: Chord | null) => field(ch, bar.key.root, this.dark)
+    const paint = (ch: Chord | null) => field(ch, bar.key.root, this.dark, this.colours)
     const current = changes.findLast(ch => ch.t <= pos + 1e-6) ?? null
     const target = paint(current?.chord ?? null)
-    if (target.join() !== this.wipe.to.join()) this.wipe = { from: this.wipe.to, to: target, at: now }
-    const k = Math.min(1, (now - this.wipe.at) / 260), ease = 1 - (1 - k) ** 3
+    if (this.snap) { this.wipe = { from: target, to: target, at: -1e9 }; this.snap = false }
+    else if (target.join() !== this.wipe.to.join()) this.wipe = { from: this.wipe.to, to: target, at: now }
+    const k = this.colours.fade ? Math.min(1, (now - this.wipe.at) / this.colours.fade) : 1, ease = 1 - (1 - k) ** 3
     g.fillStyle = css(this.wipe.from)
     g.fillRect(0, 0, W, H)
     if (this.calm.matches || !wide) { g.globalAlpha = ease; g.fillStyle = css(this.wipe.to); g.fillRect(0, 0, W, H); g.globalAlpha = 1 }
     else { g.fillStyle = css(this.wipe.to); g.fillRect(x0 * (1 - ease), 0, W, H) }
-    const ink = this.dark ? '#fff' : '#17112b', light = this.dark ? css([0.86, 0.11, target[2]]) : '#fff'
+    const ink = this.dark ? '#fff' : '#17112b', light = this.dark ? css([0.86, 0.11 * Math.min(1, this.colours.strength), target[2]]) : '#fff'
 
     const cache = new Map<string, [number, number] | null>()
     if (wide) {

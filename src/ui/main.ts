@@ -16,10 +16,11 @@ import { fromStrudel, looksLikeStrudel, strudelSource, type Imported } from '../
 import { surprise } from '../surprise.ts'
 import { tidy } from '../tidy.ts'
 import { folded, lineAt, named, toNumbers, unfold } from '../unfold.ts'
+import { CLASSIC, field, hue, LIMITS, PRESETS, readColours, type Colours } from './colours.ts'
 import { createEditor, reroll, scanOf, setActive, setProblems, setScene, setTracks } from './editor.ts'
 import { Jam, JAM_KEYS } from './jam.ts'
 import { scan } from './scan.ts'
-import { field, Stage, viewsOf } from './stage.ts'
+import { Stage, viewsOf } from './stage.ts'
 
 const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!
 type Attrs = Record<string, string | boolean | ((e: Event) => void)>
@@ -122,7 +123,7 @@ stage.onBar = () => { where(); if (program.ast.scenes.length) sceneMarks() }
 function where() {
   const c = Math.floor(transport.position()), b = program.bar(c), { scene, local } = program.where(c)
   $('#where').textContent = `${Math.round(b.tempo * 10) / 10} bpm, ${b.key.name.replace(/([A-G])b/, '$1♭').replace('#', '♯')}${transport.playing ? (scene ? `, ${scene.name} ${local + 1} of ${scene.bars}` : `, bar ${c + 1}`) : ''}`
-  const chord = b.chords[0]?.chord ?? null, [l, k, hue] = field(chord, b.key.root, stage.dark)
+  const chord = b.chords[0]?.chord ?? null, [l, k, hue] = field(chord, b.key.root, stage.dark, stage.colours)
   document.documentElement.style.setProperty('--field', `oklch(${l} ${k} ${hue})`)
 }
 
@@ -328,7 +329,7 @@ addEventListener('pointermove', e => { mouse.x = e.clientX / innerWidth; mouse.y
 const panel = $('#panel')
 let opened: HTMLElement | null = null, byKey = false
 function close() { if (panel.hidden) return; panel.hidden = true; opened?.setAttribute('aria-expanded', 'false'); if (byKey) opened?.focus(); opened = null }
-const PANELS: Record<string, () => (Node | string)[]> = { songs, guide, sounds: soundsPanel, import: importPanel, save }
+const PANELS: Record<string, () => (Node | string)[]> = { songs, guide, sounds: soundsPanel, import: importPanel, save, colours: coloursPanel }
 for (const b of document.querySelectorAll<HTMLElement>('[data-panel]')) {
   b.setAttribute('aria-expanded', 'false')
   b.onclick = () => { const again = opened === b; close(); if (!again) show(b.dataset.panel!, b) }
@@ -728,8 +729,66 @@ function lights(dark: boolean) {
   $('#lights').setAttribute('aria-pressed', String(!dark))
   store.set('dark', dark ? '1' : '')
   where()
+  if (opened?.dataset.panel === 'colours') show('colours', opened)
 }
 $('#lights').onclick = () => lights(!stage.dark)
+
+// ───────── colours ─────────
+
+function recolour(c: Colours) {
+  stage.recolour(c)
+  store.set('colours', JSON.stringify(c))
+  where()
+}
+
+/** The twelve roots, round the circle of fifths. */
+const ROOTS: [string, number][] = [['C', 0], ['G', 7], ['D', 2], ['A', 9], ['E', 4], ['B', 11], ['F♯', 6], ['D♭', 1], ['A♭', 8], ['E♭', 3], ['B♭', 10], ['F', 5]]
+/** Whose colour is being picked by hand. */
+let picking: number | null = null
+
+function coloursPanel() {
+  const swatches = ROOTS.map(([name, root]) => h('button', { class: 'swatch', click: () => { picking = picking === root ? null : root; mine(); paint() } }, name))
+  const byHand = h('div')
+  const paint = () => ROOTS.forEach(([name, root], i) => {
+    const [l, k, deg] = field(null, root, stage.dark, stage.colours)
+    swatches[i].style.background = `oklch(${l} ${k} ${deg})`
+    swatches[i].setAttribute('aria-pressed', String(picking === root))
+    swatches[i].title = `${name} chords${typeof stage.colours.own[root] === 'number' ? ', picked by you' : ''}`
+    swatches[i].classList.toggle('picked', typeof stage.colours.own[root] === 'number')
+  })
+  const slider = (label: string, value: number, [lo, hi]: readonly [number, number], step: number, say: (x: number) => string, set: (x: number) => void, kind = '') => {
+    const out = h('output', {}, say(value))
+    const input = h('input', { type: 'range', min: String(lo), max: String(hi), step: String(step), class: kind, input: e => { const x = Number((e.target as HTMLInputElement).value); out.textContent = say(x); set(x); paint() } }) as HTMLInputElement
+    input.value = String(value)
+    return h('label', { class: 'slide' }, h('span', {}, label), out, input)
+  }
+  const degrees = (x: number) => `${Math.round(x)}°`, percent = (x: number) => `${Math.round(x * 100)}%`
+  const sliders = h('div')
+  const controls = () => {
+    const c = () => stage.colours, set = (key: 'start' | 'spread' | 'strength' | 'minor' | 'fade') => (x: number) => recolour({ ...c(), [key]: x })
+    sliders.replaceChildren(
+      slider('Colour of C', c().start, LIMITS.start, 1, degrees, set('start'), 'wheel'),
+      slider('How much chords differ', c().spread, LIMITS.spread, 0.05, percent, set('spread')),
+      slider('Strength', c().strength, LIMITS.strength, 0.05, percent, set('strength')),
+      slider('Minor chords deeper', c().minor, LIMITS.minor, 0.1, percent, set('minor')),
+      slider('Time to change', c().fade, LIMITS.fade, 20, x => (x ? `${(x / 1000).toFixed(2)} s` : 'at once'), set('fade')))
+  }
+  const mine = () => {
+    const found = ROOTS.find(([, root]) => root === picking)
+    if (!found) return byHand.replaceChildren()
+    const [name, root] = found, put = (x: number | null) => recolour({ ...stage.colours, own: Array.from({ length: 12 }, (_, i) => (i === root ? x : stage.colours.own[i] ?? null)) })
+    byHand.replaceChildren(slider(`Colour of ${name} chords`, hue(root, stage.colours), LIMITS.start, 1, degrees, put, 'wheel'),
+      h('button', { class: 'link', click: () => { put(null); picking = null; mine(); paint() } }, `Let ${name} follow the rest again`))
+  }
+  const preset = (c: Colours) => { picking = null; recolour(c); controls(); mine(); paint() }
+  controls(); mine(); paint()
+  return [h('h2', {}, 'Colours'), h('p', {}, 'The background changes with the chord that is playing. Choose how.'),
+    h('div', {}, ...PRESETS.map(p => h('button', { class: 'do', click: () => preset({ ...p.colours, own: [] }) }, p.name))),
+    sliders,
+    h('h3', {}, 'One chord at a time'), h('p', {}, 'Press a chord to give it a colour of its own.'),
+    h('div', { class: 'swatches' }, ...swatches), byHand,
+    h('p', {}, h('button', { class: 'link', click: () => preset(CLASSIC) }, 'Back to how it was'))]
+}
 
 let toastTimer = 0
 function say(text: string, action?: string, run?: () => void) {
@@ -740,6 +799,7 @@ function say(text: string, action?: string, run?: () => void) {
   toastTimer = window.setTimeout(() => { t.hidden = true }, action ? 9000 : 3800)
 }
 
+stage.colours = readColours(store.get('colours'))
 lights(store.get('dark') === '1')
 compile(true)
 if (linked) untouched = linked
